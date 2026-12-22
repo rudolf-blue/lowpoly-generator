@@ -177,7 +177,8 @@ integers.
 The encoder has its own mesh fitting and reads only `--points` or `--size`.
 Flips and quads are left out. Sending flips saved about 2%.
 
-Bytes for the same picture, Kodak image 4 at 3000 points:
+Bytes for the same picture, Kodak image 4 at 3000 points. The Huffman size is
+counted, there is no coder for it:
 
 | polygon list | shared vertices | points only | Huffman | range coder |
 |---|---|---|---|---|
@@ -221,5 +222,5 @@ pixels.
 The codec's constants were tuned on six other Kodak images. The example photos
 were JPEGs to begin with.
 
-`scripts/lpc.py` prints these numbers for any images. It needs numpy, scipy,
-pillow, cjpeg and ImageMagick.
+`scripts/lpc.py` prints the JPEG and WebP numbers for any images. It needs numpy,
+scipy, pillow, cjpeg and ImageMagick.
