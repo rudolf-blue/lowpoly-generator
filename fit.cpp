@@ -6,8 +6,9 @@ using std::vector;
 
 namespace {
 constexpr uint32_t NONE = UINT32_MAX;
-constexpr int LOOP = 12, PARTS = 16;
-double KN(const char* n, double d) { const char* s = getenv(n); return s ? atof(s) : d; }
+constexpr int LOOP = 12, PARTS = 16, SPAN = 3, WIDE = 4;
+// a corner with a sine under SHARP costs up to THIN extra polygons
+constexpr double SHARP = 0.1, THIN = 1;
 
 // pixel sums left of an edge so any polygon is a signed sum over its edges
 struct Sum {
@@ -21,7 +22,7 @@ struct Sum {
 
 // polygons around one hole and their replacement
 struct Patch {
-    uint32_t old[LOOP], drop = NONE;
+    uint32_t old[LOOP];
     int nold = 0, nout = 0;
     Polygon out[PARTS];
     double was = 0, now = 0;
@@ -31,20 +32,19 @@ struct Patch {
     double gain() const { return was - now; }
 };
 
-struct Pick { double key; uint32_t v, id[5]; int n = 0; Pt x; int grown; bool add; };
+struct Pick { double key; uint32_t v, id[WIDE]; int n; Pt x; int grown; bool add; };
 
 struct Fit {
     const Image& src;
     RowSums rs;
     int w, h;
-    double sharp = KN("SHARP", 0.1), thin = KN("THIN", 2);
     vector<Pt> p;
     vector<Polygon> q;
     vector<double> err, fee;
     vector<vector<uint32_t>> star;
-    vector<uint32_t> free_q, free_p;
+    vector<uint32_t> free_q, free_p, bare;
     vector<uint8_t> dirty_q, dirty_p;
-    int count = 0;
+    int count = 0, wide = 2;
     double price = 0;
 
     explicit Fit(const Image& img) : src(img), rs(img), w(img.w), h(img.h) {
@@ -98,6 +98,7 @@ struct Fit {
         for (int k = 0; k < q[i].n; k++) {
             auto& s = star[q[i].s[k]];
             s.erase(std::find(s.begin(), s.end(), i));
+            if (s.empty()) bare.push_back(q[i].s[k]);
             dirty_p[q[i].s[k]] = 1;
         }
         q[i].n = 0;
@@ -106,7 +107,6 @@ struct Fit {
     }
     void apply(const Patch& c) {
         for (int k = 0; k < c.nold; k++) drop(c.old[k]);
-        if (c.drop != NONE) free_p.push_back(c.drop);
         uint32_t id = NONE;
         if (c.add) {
             if (free_p.empty()) { id = (uint32_t)p.size(); p.push_back({}); star.push_back({}); dirty_p.push_back(1); }
@@ -118,19 +118,24 @@ struct Fit {
             for (int t = 0; t < a.n; t++) if (a.s[t] == NONE) a.s[t] = id;
             put(a);
         }
+        for (uint32_t v : bare) if (star[v].empty()) free_p.push_back(v);
+        bare.clear();
     }
 
-    // price of one polygon where thin corners cost up to thin more
+    // cost of one polygon in polygons
     double toll(const Pt* v, int n) const {
-        double worst = 1;
+        int x[5], y[5];
+        for (int k = 0; k < n; k++) { Pt a = v[k], b = v[k + 1 < n ? k + 1 : 0]; x[k] = b.x - a.x; y[k] = b.y - a.y; }
+        x[n] = x[0]; y[n] = y[0];
+        for (int k = 0; k < n; k++) if (x[k] * y[k + 1] - y[k] * x[k + 1] <= 0) return INFINITY;
+        double worst = SHARP * SHARP;
         for (int k = 0; k < n; k++) {
-            Pt a = v[k], b = v[(k + 1) % n], c = v[(k + 2) % n];
-            double t = (double)cross(a, b, c);
-            if (t <= 0) return INFINITY;
-            double ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
-            if (ux * vx + uy * vy < 0) worst = std::min(worst, t * t / ((ux * ux + uy * uy) * (vx * vx + vy * vy)));
+            if (x[k] * x[k + 1] + y[k] * y[k + 1] >= 0) continue;
+            double t = x[k] * y[k + 1] - y[k] * x[k + 1];
+            double l = (double)(x[k] * x[k] + y[k] * y[k]) * (x[k + 1] * x[k + 1] + y[k + 1] * y[k + 1]);
+            if (t * t < worst * l) worst = t * t / l;
         }
-        return worst < sharp * sharp ? 1 + thin * (1 - std::sqrt(worst) / sharp) : 1;
+        return worst < SHARP * SHARP ? 1 + THIN * (1 - std::sqrt(worst) / SHARP) : 1;
     }
     bool on_side(Pt a, Pt b, Pt x) const {
         return (a.x == b.x && a.x == x.x && (x.x == 0 || x.x == w - 1) && std::min(a.y, b.y) < x.y && x.y < std::max(a.y, b.y)) ||
@@ -163,7 +168,7 @@ struct Fit {
         }
         bool open(const uint32_t* old, int n, uint32_t gone) {
             if (n > LOOP) return false;
-            r.nold = n; r.drop = gone; r.was = 0;
+            r.nold = n; r.was = 0;
             struct E { uint32_t u, v; } e[LOOP * 4];
             int ne = 0;
             for (int k = 0; k < n; k++) {
@@ -244,7 +249,6 @@ struct Fit {
         }
         // with a new point at x
         double fill(Pt x, bool build) {
-            static constexpr int SPAN = 3;
             if (!solved) intervals(true);
             Sum s[LOOP];
             for (int i = 0; i < m; i++) s[i] = f.edge(x, b[i]);
@@ -297,15 +301,18 @@ struct Fit {
         Pt search(Pt x, int reach, double& best) {
             static const int D[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
             best = fill(x, false);
+            Pt last{};
             for (int z = reach; z > 0; z /= 2) for (int turn = 0; turn < 4; turn++) {
                 Pt c = x;
+                if (!turn) last = {-MAX_DIM, 0};
                 for (auto& t : D) {
                     Pt y{std::clamp(x.x + t[0] * z, 0, f.w - 1), std::clamp(x.y + t[1] * z, 0, f.h - 1)};
-                    if (y == x) continue;
+                    if (y == x || std::max(std::abs(y.x - last.x), std::abs(y.y - last.y)) <= z) continue;
                     double e = fill(y, false);
                     if (e < best) { best = e; c = y; }
                 }
                 if (c == x) break;
+                last = x;
                 x = c;
             }
             return x;
@@ -336,17 +343,15 @@ struct Fit {
     int reach(const uint32_t* id, int n) const {
         double a = 0;
         for (int k = 0; k < n; k++) a += (double)signed_area2(q[id[k]].v, q[id[k]].n) / 2;
-        return std::max(1, (int)(std::sqrt(a / n) * REACH));
+        return std::max(1, (int)(std::sqrt(a / n) / 4));
     }
-    double REACH = KN("REACH", 0.25);
 
     void try_split(Pick& best, const uint32_t* id, int n) const {
         Hole o(*this);
         if (!o.open(id, n, NONE)) return;
         double e;
-        static const int WARM = (int)KN("WARM", 1);
-        bool warm = WARM && n > WARM && best.add;
-        Pt x = o.search(warm ? best.x : centre(id, n), warm ? std::max(1, reach(id, n) / 2) : reach(id, n), e);
+        int far = reach(id, n);
+        Pt x = n > 1 && best.add ? o.search(best.x, std::max(1, far / 2), e) : o.search(centre(id, n), far, e);
         for (int add = 0; add < 2; add++) {
             if ((add ? o.fill(x, true) : o.fill(true)) == INFINITY) continue;
             int g = o.r.grown();
@@ -358,11 +363,10 @@ struct Fit {
     }
     // best split near polygon i with neighbours added while they help
     Pick grow_at(uint32_t i) const {
-        static const int WIDE = (int)KN("WIDE", 4);
         Pick best{0, NONE, {i}, 1, {}, 0, false};
         try_split(best, &i, 1);
-        uint32_t id[5] = {i};
-        for (int n = 1; n < WIDE; n++) {
+        uint32_t id[WIDE] = {i};
+        for (int n = 1; n < wide; n++) {
             for (int j = 0; j < n; j++) for (int k = 0; k < q[id[j]].n; k++) {
                 uint32_t o = across(id[j], k);
                 if (o == NONE || std::find(id, id + n, o) != id + n) continue;
@@ -386,7 +390,7 @@ struct Fit {
         best.grown = g;
         return best;
     }
-    Pick move_at(uint32_t v, int far) const {
+    Pick move_at(uint32_t v, bool far) const {
         Pick best{0, v, {}, 0, {}, 0, true};
         if (v < 4 || star[v].empty()) return best;
         Hole o(*this);
@@ -444,25 +448,24 @@ struct Fit {
             parallel_for((int)todo.size(), [&](int b, int e) { for (int i = b; i < e; i++) all[todo[i]] = grow_at(todo[i]); });
             vector<Pick> c;
             for (auto& a : all) if (a.key > 0) c.push_back(a);
-            int most = std::max(1, std::min((goal - count + 3) / 4, (int)(count * 0.15)));
+            int most = std::min((goal - count) / 2 + 1, count * 3 / 20 + 1);
             if (!commit(c, goal - count, most)) break;
         }
     }
     void shrink(int goal) {
-        vector<Pick> star_c, edge_c;
+        vector<Pick> all;
         std::fill(dirty_p.begin(), dirty_p.end(), 1);
         while (count > goal) {
-            star_c.resize(p.size());
+            all.resize(p.size());
             vector<uint32_t> todo;
             for (uint32_t v = 0; v < p.size(); v++) if (dirty_p[v]) { dirty_p[v] = 0; todo.push_back(v); }
-            parallel_for((int)todo.size(), [&](int b, int e) { for (int i = b; i < e; i++) star_c[todo[i]] = shrink_at(todo[i]); });
+            parallel_for((int)todo.size(), [&](int b, int e) { for (int i = b; i < e; i++) all[todo[i]] = shrink_at(todo[i]); });
             vector<Pick> c;
-            for (auto& a : star_c) if (a.key > -INFINITY && !star[a.v].empty()) c.push_back(a);
-            int most = std::max(1, (count - goal + 3) / 6);
-            if (!commit(c, 0, most)) break;
+            for (auto& a : all) if (a.key > -INFINITY && !star[a.v].empty()) c.push_back(a);
+            if (!commit(c, 0, (count - goal) / 4 + 1)) break;
         }
     }
-    void move(int goal, int sweeps, int far) {
+    void move(int goal, int sweeps, bool far) {
         std::fill(dirty_p.begin(), dirty_p.end(), 1);
         for (int r = 0; r < sweeps; r++) {
             // points of one class share no polygon
@@ -490,33 +493,27 @@ struct Fit {
             if (!moved) break;
         }
     }
-    void log(const char* s) { if (getenv("LOG")) fprintf(stderr, "%s n %d sse %.0f E %.0f price %.0f\n", s, count, total(), total() + price * count, price); }
     void run(int goal, int rounds) {
         price = total() / std::max(goal, 1) / 4;
         grow(goal);
-        log("grow");
-        price = total() / count * KN("PK", 0.6);
-        double F = KN("F", 0.5);
-        int free = (int)(goal * KN("FREE", 1));
+        wide = WIDE;
+        price = total() / count * 0.6;
         for (int r = 0; r < rounds; r++) {
-            move(free, (int)KN("SW", 2), 1);
-            log("move");
-            shrink((int)(goal * (1 - F * (rounds - r) / rounds)));
-            log("shrink");
+            move(goal, 2, true);
+            shrink((int)(goal * (1 - 0.5 * (rounds - r) / rounds)));
             grow(goal);
-            log("grow");
-            price = total() / count * KN("PK", 0.6);
+            price = total() / count * 0.6;
         }
-        for (int k = 0; k < 3; k++) { move(goal, 3, k == 0); grow(goal); log("end"); }
+        for (int k = 0; k < 3; k++) { move(goal, 3, k == 0); grow(goal); }
     }
 };
 }
 
 vector<Polygon> fit_mesh(const Image& src, int target, int rounds, vector<Pt>& points) {
+    if (src.w < 2 || src.h < 2 || src.w > MAX_DIM || src.h > MAX_DIM) return {};
     Fit f(src);
-    f.run(target, rounds);
+    f.run(std::max(target, 1), rounds);
     points.clear();
-    if (getenv("LOG")) for (auto& a : f.q) if (a.n) { Sum x = f.sums(a); PolySums y = f.rs.of(a); if ((uint64_t)x.s[0] != y.s[0] || (uint64_t)x.s[3] != y.s2 || (uint64_t)x.s[4] != y.n) puts("MISMATCH"); }
     vector<uint32_t> id(f.p.size(), 0);
     for (size_t v = 0; v < f.p.size(); v++) if (!f.star[v].empty()) { id[v] = (uint32_t)points.size(); points.push_back(f.p[v]); }
     vector<Polygon> out;
