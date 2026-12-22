@@ -1297,12 +1297,15 @@ template <int N> struct Quilt {
         on.lam = on.bit * 0.3;
         for (size_t i = 0; i < f.q.size(); i++) if (f.q[i].n) f.err[i] = on.error(f.sums(f.q[i]));
     }
-    void run(int goal, int rounds) {
+    // polygons that should fill the bytes
+    int aim(size_t now, size_t bytes) const { return (int)(f.count * std::clamp(bytes * 0.992 / now, 0.3, 3.)); }
+    void run(int goal, int rounds, size_t bytes) {
         reprice(0.25 * f.total() / std::max(goal, 1));
         f.grow(goal);
         f.wide = fit::WIDE;
         reprice(0.6 * f.total() / f.count);
         for (int r = 0; r < rounds; r++) {
+            if (r == rounds / 2 || r == rounds - 1) goal = std::min(aim(write(step()).bytes.size(), bytes), on.w * on.h);
             f.move(goal, 2, true);
             f.shrink((int)(goal * (1 - 0.5 * (rounds - r) / rounds)));
             f.grow(goal);
@@ -1352,14 +1355,15 @@ vector<uint8_t> finish(const Image& img, const Field& rs, const Grid& gr, int qu
 template <int N> vector<uint8_t> quilt(const Image& img, size_t max_bytes, int rounds, Image* recon, LpcInfo* info) {
     int n = (int)std::min(max_bytes * 8 / (N > 5 ? 26 : 19), img.size());
     Quilt<N> f(img, grid_for(img, (size_t)(N > 5 ? n : n / 2)));
-    f.run(n, rounds);
+    f.run(n, rounds, max_bytes);
     Coded c;
     int q = 0;
     for (int it = 0; it < 6; it++) {
-        c = f.write(q = f.step());
+        // a step that keeps changing would never settle
+        if (it < 2) q = f.step();
+        c = f.write(q);
         if (c.bytes.size() <= max_bytes && c.bytes.size() * 100 > max_bytes * 98) break;
-        n = (int)(f.f.count * std::clamp(max_bytes * 0.992 / c.bytes.size(), 0.3, 3.));
-        f.resize(n);
+        f.resize(f.aim(c.bytes.size(), max_bytes));
     }
     while (q < MAX_STEP && c.bytes.size() > max_bytes) c = f.write(++q);
     if (c.bytes.size() > max_bytes) return {};

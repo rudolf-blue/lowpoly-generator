@@ -22,6 +22,7 @@ vector<Polygon> fit_mesh(const Image& src, int target, int rounds, vector<Pt>& p
     if (src.w < 2 || src.h < 2 || src.w > MAX_DIM || src.h > MAX_DIM) return {};
     fit::Plain on(src);
     fit::Mesh<fit::Plain> f(on);
+    f.thorough = true;
     run(f, std::max(target, 1), rounds);
     points.clear();
     vector<uint32_t> id(f.p.size(), 0);

@@ -2,6 +2,7 @@
 #pragma once
 #include "raster.h"
 
+#include <array>
 #include <cmath>
 
 namespace fit {
@@ -67,10 +68,13 @@ template <class T> struct Mesh {
     vector<Pt> p;
     vector<Polygon> q;
     vector<double> err, fee;
+    vector<std::array<Sum, 4>> rim;   // sum along each edge
     vector<vector<uint32_t>> star;
     vector<uint32_t> free_q, free_p, bare;
     vector<uint8_t> dirty_q, dirty_p;
+    vector<Pick> grown;
     int count = 0, wide = 2;
+    bool thorough = false;   // search every neighbour again after each change
     double price = 0, odd = 0;   // of a polygon and of an edge that is not delaunay
 
     explicit Mesh(const T& on) : on(on), w(on.w), h(on.h) {
@@ -106,14 +110,16 @@ template <class T> struct Mesh {
 
     void put(Polygon a) {
         uint32_t i = (uint32_t)q.size();
-        if (free_q.empty()) { q.push_back({}); err.push_back(0); fee.push_back(1); dirty_q.push_back(1); }
+        if (free_q.empty()) { q.push_back({}); err.push_back(0); fee.push_back(1); rim.push_back({}); dirty_q.push_back(1); }
         else { i = free_q.back(); free_q.pop_back(); }
         for (int k = 0; k < a.n; k++) { a.v[k] = p[a.s[k]]; star[a.s[k]].push_back(i); dirty_p[a.s[k]] = 1; }
         q[i] = a;
-        err[i] = on.error(sums(a));
+        Sum t;
+        for (int k = 0; k < a.n; k++) t += rim[i][k] = edge(a.v[k], a.v[(k + 1) % a.n]);
+        err[i] = on.error(t);
         fee[i] = toll(a.v, a.n);
         dirty_q[i] = 1;
-        for (int k = 0; k < a.n; k++) for (uint32_t j : star[a.s[k]]) dirty_q[j] = 1;
+        if (thorough) for (int k = 0; k < a.n; k++) for (uint32_t j : star[a.s[k]]) dirty_q[j] = 1;
         count++;
     }
     void drop(uint32_t i) {
@@ -124,6 +130,7 @@ template <class T> struct Mesh {
             dirty_p[q[i].s[k]] = 1;
         }
         q[i].n = 0;
+        dirty_q[i] = 1;
         free_q.push_back(i);
         count--;
     }
@@ -144,20 +151,23 @@ template <class T> struct Mesh {
         bare.clear();
     }
 
-    // cost of one polygon in polygons
-    double toll(const Pt* v, int n) const {
-        int x[5], y[5];
-        for (int k = 0; k < n; k++) { Pt a = v[k], b = v[k + 1 < n ? k + 1 : 0]; x[k] = b.x - a.x; y[k] = b.y - a.y; }
-        x[n] = x[0]; y[n] = y[0];
-        for (int k = 0; k < n; k++) if (x[k] * y[k + 1] - y[k] * x[k + 1] <= 0) return INFINITY;
-        double worst = SHARP * SHARP;
-        for (int k = 0; k < n; k++) {
-            if (x[k] * x[k + 1] + y[k] * y[k + 1] >= 0) continue;
-            double t = x[k] * y[k + 1] - y[k] * x[k + 1];
-            double l = (double)(x[k] * x[k] + y[k] * y[k]) * (x[k + 1] * x[k + 1] + y[k + 1] * y[k + 1]);
-            if (t * t < worst * l) worst = t * t / l;
-        }
+    // squared sine of the corner at b or 1 when it is wide and -1 when it turns back
+    static double corner(Pt a, Pt b, Pt c) {
+        int ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        int t = ux * vy - uy * vx;
+        if (t <= 0) return -1;
+        if (ux * vx + uy * vy >= 0) return 1;
+        return (double)t * t / ((double)(ux * ux + uy * uy) * (vx * vx + vy * vy));
+    }
+    // cost of one polygon in polygons from its sharpest corner
+    static double fee_of(double worst) {
+        if (worst < 0) return INFINITY;
         return worst < SHARP * SHARP ? 1 + (T::RATE ? THIN / 2 : THIN) * (1 - std::sqrt(worst) / SHARP) : 1;
+    }
+    double toll(const Pt* v, int n) const {
+        double worst = 1;
+        for (int k = 0; k < n; k++) worst = std::min(worst, corner(v[k], v[(k + 1) % n], v[(k + 2) % n]));
+        return fee_of(worst);
     }
     bool on_side(Pt a, Pt b, Pt x) const {
         return (a.x == b.x && a.x == x.x && (x.x == 0 || x.x == w - 1) && std::min(a.y, b.y) < x.y && x.y < std::max(a.y, b.y)) ||
@@ -169,14 +179,15 @@ template <class T> struct Mesh {
         const Mesh& f;
         double price;
         int m = 0;
-        Pt b[LOOP * 2];
+        Pt b[LOOP * 2] = {};
         uint32_t id[LOOP * 2];
         Sum side[LOOP][LOOP];
         bool have[LOOP][LOOP];
         double cost[LOOP][LOOP * 2];
         int8_t cut[LOOP][LOOP * 2][2];
         Patch r;
-        bool solved = false;
+        bool flat = false, ring = false;
+        float bend[LOOP][SPAN + 1][SPAN];
         Hole(const Mesh& f) : f(f), price(f.price) {}
 
         const Sum& at(int i, int j) {
@@ -191,7 +202,7 @@ template <class T> struct Mesh {
         bool open(const uint32_t* old, int n, uint32_t gone) {
             if (n > LOOP) return false;
             r.nold = n; r.was = gone == NONE ? 0 : f.on.pay(f.p[gone]);
-            struct E { uint32_t u, v; } e[LOOP * 4];
+            struct E { uint32_t u, v, q; int k; } e[LOOP * 4];
             int ne = 0, nin = 0;
             uint32_t in[LOOP * 4][2];
             for (int k = 0; k < n; k++) {
@@ -199,7 +210,7 @@ template <class T> struct Mesh {
                 const Polygon& a = f.q[old[k]];
                 r.was += f.err[old[k]] + price * f.fee[old[k]];
                 for (int t = 0; t < a.n; t++) {
-                    E x{a.s[t], a.s[(t + 1) % a.n]};
+                    E x{a.s[t], a.s[(t + 1) % a.n], old[k], t};
                     int j = 0;
                     while (j < ne && !(e[j].u == x.v && e[j].v == x.u)) j++;
                     if (j < ne) { if (T::RATE && x.u != gone && x.v != gone) { in[nin][0] = x.u; in[nin++][1] = x.v; } e[j] = e[--ne]; }
@@ -209,13 +220,16 @@ template <class T> struct Mesh {
             m = 0;
             uint32_t s = e[0].u == gone ? e[0].v : e[0].u, v = s;
             int used = 0;
+            const Sum* known[LOOP] = {};
             do {
                 int j = 0;
                 while (j < ne && e[j].u != v) j++;
                 if (j == ne || used == ne) return false;
                 if (v != gone) {
                     if (m == LOOP) return false;
-                    id[m] = v; b[m++] = f.p[v];
+                    id[m] = v; b[m] = f.p[v];
+                    if (e[j].v != gone) known[m] = &f.rim[e[j].q][e[j].k];
+                    m++;
                 }
                 v = e[j].v;
                 used++;
@@ -223,6 +237,12 @@ template <class T> struct Mesh {
             if (used != ne || m < 3) return false;
             for (int k = 0; k < m; k++) { b[m + k] = b[k]; id[m + k] = id[k]; }
             for (int i = 0; i < m; i++) std::fill(have[i], have[i] + m, false);
+            for (int i = 0; i < m; i++) if (known[i]) {
+                int j = (i + 1) % m;
+                have[i][j] = have[j][i] = true;
+                side[i][j] = *known[i];
+                side[j][i] = Sum() - *known[i];
+            }
             for (int k = 0; k < nin; k++) {
                 int a = (int)(std::find(id, id + m, in[k][0]) - id), c = (int)(std::find(id, id + m, in[k][1]) - id);
                 if (a < m && c < m) r.was += bent(a, c);
@@ -241,30 +261,32 @@ template <class T> struct Mesh {
             }
             return low[0] + low[1] < 0 ? f.odd : 0;
         }
-        void intervals(bool cyclic) {
+        void intervals(int most, bool cyclic) {
             for (int i = 0; i < m; i++) cost[i][i + 1] = 0;
-            for (int len = 2; len < m; len++) for (int i = 0; i < (cyclic ? m : m - len); i++) {
+            for (int len = 2; len <= most; len++) for (int i = 0; i < (cyclic ? m : m - len); i++) {
                 int j = i + len;
                 double best = INFINITY;
                 for (int k = i + 1; k < j; k++) {
-                    double left = cost[i][k], right = at_cost(k, j);
-                    Pt t[4] = {b[i], b[k], b[j]};
-                    double rest = left + right + price;
-                    if (rest < best && (rest += price * (f.toll(t, 3) - 1)) < best) {
+                    double left = cost[i][k], first = corner(b[j], b[i], b[k]);
+                    if (first < 0 || left + price >= best) continue;
+                    double rest = left + at_cost(k, j) + price;
+                    if (rest < best && (rest += price * (fee_of(std::min({first, corner(b[i], b[k], b[j]), corner(b[k], b[j], b[i])})) - 1)) < best) {
                         double c = rest + f.on.error(at(i, k) + at(k, j) + at(j, i));
                         if (c < best) { best = c; cut[i][j][0] = (int8_t)k; cut[i][j][1] = -1; }
                     }
                     for (int l = k + 1; l < j; l++) {
                         double rest = left + at_cost(k, l) + at_cost(l, j) + price;
-                        Pt z[4] = {b[i], b[k], b[l], b[j]};
-                        if (rest >= best || (rest += price * (f.toll(z, 4) - 1)) >= best) continue;
+                        if (rest >= best) continue;
+                        double worst = std::min(first, corner(b[i], b[k], b[l]));
+                        if (worst < 0) continue;
+                        worst = std::min({worst, corner(b[k], b[l], b[j]), corner(b[l], b[j], b[i])});
+                        if ((rest += price * (fee_of(worst) - 1)) >= best) continue;
                         double c = rest + f.on.error(at(i, k) + at(k, l) + at(l, j) + at(j, i));
                         if (c < best) { best = c; cut[i][j][0] = (int8_t)k; cut[i][j][1] = (int8_t)l; }
                     }
                 }
-                cost[i][j] = best + (T::RATE && len < m - 1 ? bent(i, j) : 0);
+                cost[i][j] = best < INFINITY && len < m - 1 ? best + bent(i, j) : best;
             }
-            solved = cyclic;
         }
         double at_cost(int i, int j) const { return i >= m ? cost[i - m][j - m] : cost[i][j]; }
         void emit(std::initializer_list<uint32_t> v) {
@@ -281,38 +303,16 @@ template <class T> struct Mesh {
         }
         // without a new point
         double fill(bool build) {
-            if (!solved) intervals(false);
+            if (!flat) { intervals(m - 1, false); flat = true; }
             r.now = cost[0][m - 1];
             r.add = false;
             if (build && r.now < INFINITY) { r.nout = 0; collect(0, m - 1); }
             return r.now;
         }
-        // with a new point at x
-        double fill(Pt x, bool build) {
-            if (!solved) intervals(true);
-            Sum s[LOOP];
-            for (int i = 0; i < m; i++) s[i] = f.edge(x, b[i]);
-            double step[LOOP][SPAN + 1];
-            int8_t mid[LOOP][SPAN + 1];
-            for (int len = 1; len <= SPAN && len < m; len++) for (int i = 0; i < m; i++) {
-                int j = i + len;
-                step[i][len] = INFINITY;
-                mid[i][len] = -1;
-                if (len == 1 && f.on_side(b[i], b[j], x)) { step[i][len] = 0; mid[i][len] = -2; continue; }
-                Pt t[4] = {x, b[i], b[j]};
-                double fee = cost[i][j] < INFINITY ? f.toll(t, 3) : INFINITY;
-                if (fee < INFINITY) step[i][len] = cost[i][j] + price * fee + f.on.error(s[i] + at(i, j) - s[j % m]);
-                for (int k = i + 1; k < j; k++) {
-                    double rest = cost[i][k] + at_cost(k, j) + price;
-                    Pt z[4] = {x, b[i], b[k], b[j]};
-                    if (rest >= step[i][len] || (rest += price * (f.toll(z, 4) - 1)) >= step[i][len]) continue;
-                    double e = rest + f.on.error(s[i] + at(i, k) + at(k, j) - s[j % m]);
-                    if (e < step[i][len]) { step[i][len] = e; mid[i][len] = (int8_t)(k - i); }
-                }
-            }
+        // cheapest way round the boundary in steps
+        double cover(const double (&step)[LOOP][SPAN + 1], int8_t* path, int* start = nullptr) const {
             double best = INFINITY, d[LOOP * 2];
-            int8_t from[LOOP * 2], path[LOOP * 2];
-            int start = 0;
+            int8_t from[LOOP * 2];
             for (int s0 = 0; s0 < SPAN && s0 < m; s0++) {
                 d[0] = 0;
                 for (int i = 1; i <= m; i++) {
@@ -322,8 +322,67 @@ template <class T> struct Mesh {
                         if (c < d[i]) { d[i] = c; from[i] = (int8_t)len; }
                     }
                 }
-                if (d[m] < best) { best = d[m]; start = s0; std::copy(from, from + m + 1, path); }
+                if (d[m] < best) { best = d[m]; if (path) { *start = s0; std::copy(from, from + m + 1, path); } }
             }
+            return best;
+        }
+        // with a new point at x unless that surely costs limit
+        double fill(Pt x, bool build, double limit = INFINITY) {
+            if (!ring) { intervals(std::min(SPAN, m - 1), true); ring = true;
+                for (int i = 0; i < m; i++) for (int len = 2; len <= std::min(SPAN, m - 1); len++) for (int k = 1; k < len; k++) bend[i][len][k] = (float)corner(b[i], b[i + k], b[i + len]);
+            }
+            Sum s[LOOP];
+            bool got[LOOP] = {};
+            auto ray = [&](int i) -> const Sum& { if (!got[i]) { got[i] = true; s[i] = f.edge(x, b[i]); } return s[i]; };
+            double step[LOOP][SPAN + 1], fee[LOOP][SPAN + 1][SPAN];
+            int8_t mid[LOOP][SPAN + 1];
+            int most = std::min(SPAN, m - 1);
+            // squared sines at x and at both ends of a chord as in corner
+            float turn[SPAN + 1][LOOP], head[SPAN + 1][LOOP], tail[SPAN + 1][LOOP];
+            int vx[LOOP + SPAN], vy[LOOP + SPAN];
+            float vv[LOOP + SPAN];
+            int wide = (m + 3) & ~3;
+            for (int i = 0; i < wide + SPAN; i++) { vx[i] = b[i].x - x.x; vy[i] = b[i].y - x.y; vv[i] = (float)(vx[i] * vx[i] + vy[i] * vy[i]); }
+            for (int len = 1; len <= most; len++) for (int i = 0; i < wide; i++) {
+                int c = vx[i] * vy[i + len] - vy[i] * vx[i + len], d = vx[i] * vx[i + len] + vy[i] * vy[i + len];
+                float cc = (float)c * (float)c, e = vv[i] + vv[i + len] - 2 * (float)d, bad = c > 0 ? 1.f : -1.f, dot = (float)d;
+                float t = cc / (vv[i] * vv[i + len]), a = cc / (vv[i] * e), z = cc / (vv[i + len] * e);
+                turn[len][i] = c <= 0 ? bad : dot <= 0 ? 1.f : t;
+                head[len][i] = c <= 0 ? bad : dot >= vv[i] ? 1.f : a;
+                tail[len][i] = c <= 0 ? bad : dot >= vv[i + len] ? 1.f : z;
+            }
+            // prices alone first
+            for (int len = 1; len <= most; len++) for (int i = 0; i < m; i++) {
+                int j = i + len;
+                double& low = step[i][len] = INFINITY;
+                if (len == 1 && f.on_side(b[i], b[j], x)) { low = 0; fee[i][len][0] = -1; continue; }
+                for (int k = 0; k < len; k++) {
+                    fee[i][len][k] = INFINITY;
+                    if (turn[len][i] < 0) continue;
+                    double rest = k ? cost[i][i + k] + at_cost(i + k, j) : cost[i][j];
+                    if (!(rest < INFINITY)) continue;
+                    double worst = k ? std::min({turn[len][i], head[k][i], bend[i][len][k], tail[len - k][(i + k) % m]}) : std::min({turn[len][i], head[len][i], tail[len][i]});
+                    if (worst < 0) continue;
+                    low = std::min(low, fee[i][len][k] = rest + price * fee_of(worst));
+                }
+            }
+            if (cover(step, nullptr) + f.on.pay(x) >= limit) return INFINITY;
+            for (int len = 1; len <= most; len++) for (int i = 0; i < m; i++) {
+                int j = i + len;
+                if (fee[i][len][0] < 0) { mid[i][len] = -2; continue; }
+                mid[i][len] = -1;
+                double low = INFINITY;
+                for (int k = i; k < j; k++) {
+                    double rest = fee[i][len][k - i];
+                    if (rest >= low) continue;
+                    double e = rest + f.on.error(k == i ? ray(i) + at(i, j) - ray(j % m) : ray(i) + at(i, k) + at(k, j) - ray(j % m));
+                    if (e < low) { low = e; mid[i][len] = (int8_t)(k == i ? -1 : k - i); }
+                }
+                step[i][len] = low;
+            }
+            int8_t path[LOOP * 2];
+            int start = 0;
+            double best = cover(step, path, &start);
             r.now = best += f.on.pay(x);
             r.add = true;
             r.x = x;
@@ -350,7 +409,7 @@ template <class T> struct Mesh {
                 for (auto& t : D) {
                     Pt y = f.on.snap({std::clamp(x.x + t[0] * z * unit, 0, f.w - 1), std::clamp(x.y + t[1] * z * unit, 0, f.h - 1)}, 0);
                     if (y == x || std::max(std::abs(y.x - last.x), std::abs(y.y - last.y)) <= z * unit) continue;
-                    double e = fill(y, false);
+                    double e = fill(y, false, best);
                     if (e < best) { best = e; c = y; }
                 }
                 if (c == x) break;
@@ -361,7 +420,7 @@ template <class T> struct Mesh {
             Pt from = x;
             for (int l = 1; l <= f.on.top(); l++) {
                 Pt y = f.on.snap(from, l);
-                double e = y == x ? INFINITY : fill(y, false);
+                double e = y == x ? INFINITY : fill(y, false, best);
                 if (e < best) { best = e; x = y; }
             }
             return x;
@@ -394,6 +453,20 @@ template <class T> struct Mesh {
         return std::max(1, (int)(std::sqrt(a / n) / 4));
     }
 
+    // key of a split without a search
+    double probe(const Pick& best, const uint32_t* id, int n) const {
+        Hole o(*this);
+        if (!o.open(id, n, NONE)) return 0;
+        double top = 0;
+        auto rate = [&](double now, double pay) {
+            if (now == INFINITY) return;
+            int g = o.r.grown();
+            if (g > 0) top = std::max(top, (o.r.gain() + g * price + pay) / g);
+        };
+        if (best.add) rate(o.fill(best.x, true), on.pay(best.x));
+        else rate(o.fill(true), 0);
+        return top;
+    }
     void try_split(Pick& best, const uint32_t* id, int n) const {
         Hole o(*this);
         if (!o.open(id, n, NONE)) return;
@@ -414,13 +487,18 @@ template <class T> struct Mesh {
         try_split(best, &i, 1);
         uint32_t id[WIDE] = {i};
         for (int n = 1; n < wide; n++) {
+            double high = 0;
+            uint32_t pick = NONE;
             for (int j = 0; j < n; j++) for (int k = 0; k < q[id[j]].n; k++) {
                 uint32_t o = across(id[j], k);
                 if (o == NONE || std::find(id, id + n, o) != id + n) continue;
                 if (n == 1 && !(err[o] < err[i] || (err[o] == err[i] && o > i))) continue;
                 id[n] = o;
-                try_split(best, id, n + 1);
+                if (thorough) { try_split(best, id, n + 1); continue; }
+                double t = probe(best, id, n + 1);
+                if (t > high) { high = t; pick = o; }
             }
+            if (pick != NONE) { id[n] = pick; try_split(best, id, n + 1); }
             if (best.n <= n) break;
             std::copy(best.id, best.id + best.n, id);
         }
@@ -482,8 +560,9 @@ template <class T> struct Mesh {
     }
 
     void grow(int goal) {
-        vector<Pick> all;
-        std::fill(dirty_q.begin(), dirty_q.end(), 1);
+        vector<Pick>& all = grown;
+        bool fresh = thorough;
+        if (thorough) std::fill(dirty_q.begin(), dirty_q.end(), 1);
         while (count < goal) {
             all.resize(q.size());
             vector<uint32_t> todo;
@@ -495,8 +574,12 @@ template <class T> struct Mesh {
             parallel_for((int)todo.size(), [&](int b, int e) { for (int i = b; i < e; i++) all[todo[i]] = grow_at(todo[i]); });
             vector<Pick> c;
             for (auto& a : all) if (a.key > 0) c.push_back(a);
-            int most = std::min((goal - count) / 2 + 1, count * 3 / 20 + 1);
-            if (!commit(c, goal - count, most)) break;
+            int most = std::min((goal - count) / 2 + 1, count * 3 / (thorough ? 20 : 10) + 1);
+            if (commit(c, goal - count, most)) { fresh = thorough; continue; }
+            // keys kept from before a new price may have missed some
+            if (fresh) break;
+            std::fill(dirty_q.begin(), dirty_q.end(), 1);
+            fresh = true;
         }
     }
     void shrink(int goal) {
