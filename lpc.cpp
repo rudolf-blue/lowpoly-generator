@@ -588,7 +588,7 @@ vector<uint32_t> tri_order(const Mesh& m, int strip) {
 }
 
 // base is the colour at the centroid and c the change at each corner
-struct Fill { int n = 0; bool done = false; Ycc base{}, c[3]{}; };
+struct Fill { int n = 0; bool done = false; Ycc base{}, c[4]{}; };
 
 // one polygon per triangle or pair
 struct Tiles { Mesh mesh{2, 2}; vector<uint32_t> order; vector<Polygon> polys; };
@@ -617,8 +617,8 @@ template <class C> bool code_colours(C& c, const Tiles& m, int w, int h, int qua
     struct Near { Ycc v; int w; };
     vector<vector<Near>> around(m.mesh.p.size());
     uint32_t base = base_step(quant);
-    fill.assign(m.mesh.tri.size(), {});
-    for (size_t z = 0; z < m.order.size(); z++) {
+    fill.assign(m.polys.size(), {});
+    for (size_t z = 0; z < m.polys.size(); z++) {
         const Polygon& q = m.polys[z];
         int64_t n = 0;
         Sums ps;
@@ -669,63 +669,72 @@ template <class C> bool code_colours(C& c, const Tiles& m, int w, int h, int qua
             v.c[j] = std::clamp(v.c[j] + level(r), j ? -4080 : 0, 4080);
             left = r ? 2 : left;
         }
-        fill[m.order[z]].n = (int)n;
-        fill[m.order[z]].base = v;
+        fill[z].n = (int)n;
+        fill[z].base = v;
         for (int k = 0; k < q.n; k++) around[q.s[k]].push_back({v, (int)std::min<uint32_t>(root / 64 + 1, 4096)});
         if constexpr (std::is_same<C, Decoder>::value) if (c.bad()) return false;
     }
     return true;
 }
 
-// a guess at the corner colours from the triangles around each corner
-void guess_corners(const Mesh& m, const vector<Fill>& fill, uint32_t i, int near, int64_t (&p)[3][3]) {
-    const Tri& t = m.tri[i];
-    for (int k = 0; k < 3; k++) {
-        int64_t s[3] = {}, n = 0;
-        uint32_t v = t.v[k];
-        auto add = [&](int32_t o) {
-            const Fill& f = fill[o];
-            if (!f.n || std::abs(f.base.c[0] - fill[i].base.c[0]) > near) return;
-            for (int j = 0; j < 3; j++) s[j] += f.base.c[j] + f.c[m.slot(o, v)].c[j];
-            n++;
-        };
-        int32_t o = (int32_t)i;
-        do { add(o); o = m.tri[o].t[m.slot(o, v)]; } while (o >= 0 && o != (int32_t)i);
-        if (o < 0) for (o = t.t[(k + 2) % 3]; o >= 0; o = m.tri[o].t[(m.slot(o, v) + 2) % 3]) add(o);
-        for (int j = 0; j < 3; j++) p[k][j] = floor_div(s[j], n);
-    }
-    for (int j = 0; j < 3; j++) {
-        int64_t mean = floor_div(p[0][j] + p[1][j] + p[2][j] + 1, 3);
-        for (int k = 0; k < 3; k++) p[k][j] -= mean;
-    }
-}
-
 // slopes come after all the colours so both sides of an edge are known
-template <class C> bool code_slopes(C& c, const Mesh& m, const vector<uint32_t>& order, int quant, const Field* want, double lam, vector<Fill>& fill) {
+template <class C> bool code_slopes(C& c, const Tiles& m, int quant, const Field* want, double lam, vector<Fill>& fill) {
     SlopeModel sm;
     prime(sm, PRIOR_SLOPES);
     uint32_t base = base_step(quant);
-    for (uint32_t i : order) {
+    vector<vector<std::pair<uint32_t, int>>> star(m.mesh.p.size());
+    for (uint32_t i = 0; i < m.polys.size(); i++) if (fill[i].n) for (int k = 0; k < m.polys[i].n; k++) star[m.polys[i].s[k]].push_back({i, k});
+    for (uint32_t i = 0; i < m.polys.size(); i++) {
         Fill& f = fill[i];
         if (!f.n) continue;
-        const Tri& T = m.tri[i];
+        const Polygon& q = m.polys[i];
         uint32_t root = isqrt((uint64_t)f.n << 16);
-        int64_t p[3][3];
-        guess_corners(m, fill, i, (int)std::min<uint64_t>((uint64_t)base * 888 / root, 1 << 20), p);
-        // two directions with even error over the triangle
-        int step = (int)std::clamp<uint64_t>((uint64_t)base * 666 / root, 8, 4096), sa = step * 5 / 2, sb = step * 7 / 5, u = 0;
-        for (int k = 1; k < 3; k++) if (std::abs(p[k][0]) > std::abs(p[u][0])) u = k;
-        int v = (u + 1) % 3, w = (u + 2) % 3;
-        int64_t pa = 2 * p[u][0] - p[v][0] - p[w][0], pb = p[v][0] - p[w][0], len = std::max(std::abs(pa) * 4 / sa, std::abs(pb) * 4 / sb);
-        int big = len < 1 ? 0 : len < 3 ? 1 : len < 8 ? 2 : 3, left = 0;
-        for (int32_t o : T.t) if (o >= 0 && fill[o].done) left = std::max(left, fill[o].c[0].c[0] || fill[o].c[1].c[0] ? 2 : 1);
+        // a guess at the corner colours from the close ones around each corner
+        int near = (int)std::min<uint64_t>((uint64_t)base * 888 / root, 1 << 20), left = 0;
+        int p[4][3];
+        for (int k = 0; k < q.n; k++) {
+            int64_t s[3] = {}, n = 0;
+            for (auto& [o, at] : star[q.s[k]]) {
+                const Fill& g = fill[o];
+                const Polygon& r = m.polys[o];
+                if (g.done && (r.s[(at + 1) % r.n] == q.s[(k + q.n - 1) % q.n] || r.s[(at + r.n - 1) % r.n] == q.s[(k + 1) % q.n])) left = std::max(left, g.c[0].c[0] || g.c[1].c[0] ? 2 : 1);
+                if (std::abs(g.base.c[0] - f.base.c[0]) > near) continue;
+                for (int j = 0; j < 3; j++) s[j] += g.base.c[j] + g.c[at].c[j];
+                n++;
+            }
+            for (int j = 0; j < 3; j++) p[k][j] = (int)floor_div(s[j], n);
+        }
+        // two directions with even error over the polygon
+        int step = (int)std::clamp<uint64_t>((uint64_t)base * 666 / root, 8, 4096), sa = q.n == 3 ? step * 5 / 2 : step * 7 / 5, sb = step * 7 / 5, u = 0;
+        if (q.n == 3) { for (int k = 1; k < 3; k++) if (std::abs(3 * p[k][0] - p[0][0] - p[1][0] - p[2][0]) > std::abs(3 * p[u][0] - p[0][0] - p[1][0] - p[2][0])) u = k; }
+        else u = std::abs(p[1][0] - p[3][0]) > std::abs(p[0][0] - p[2][0]);
+        int v = (u + 1) % q.n, w = (u + 2) % q.n, x = (u + 3) % q.n;
+        auto along = [&](int j, int64_t& a, int64_t& b) {
+            a = q.n == 3 ? 2 * p[u][j] - p[v][j] - p[w][j] : p[u][j] - p[w][j];
+            b = p[v][j] - p[q.n == 3 ? w : x][j];
+        };
+        int64_t pa, pb;
+        along(0, pa, pb);
+        int64_t len = std::max(std::abs(pa) * 4 / sa, std::abs(pb) * 4 / sb), area = 0, mx = 0, my = 0;
+        int big = len < 1 ? 0 : len < 3 ? 1 : len < 8 ? 2 : 3;
+        // centre of a quad in 16ths
+        if (q.n == 4) {
+            int64_t a0 = cross(q.v[0], q.v[1], q.v[2]), a1 = cross(q.v[0], q.v[2], q.v[3]);
+            area = a0 + a1;
+            mx = floor_div(16 * (a0 * (q.v[0].x + q.v[1].x + q.v[2].x) + a1 * (q.v[0].x + q.v[2].x + q.v[3].x)), 3 * area);
+            my = floor_div(16 * (a0 * (q.v[0].y + q.v[1].y + q.v[2].y) + a1 * (q.v[0].y + q.v[2].y + q.v[3].y)), 3 * area);
+        }
         // corner offsets of one channel
         auto corners = [&](int j, int use, int a, int b, int* o) {
-            int64_t A = a * (int64_t)sa * CH[j] / CH[0], B = b * (int64_t)sb * CH[j] / CH[0];
-            if (use) { A += 2 * p[u][j] - p[v][j] - p[w][j]; B += p[v][j] - p[w][j]; }
+            int64_t A = 0, B = 0;
+            if (use) along(j, A, B);
+            A += a * (int64_t)sa * CH[j] / CH[0]; B += b * (int64_t)sb * CH[j] / CH[0];
             auto lim = [](int64_t x) { return (int)std::clamp<int64_t>(x, -8160, 8160); };
-            A = floor_div(A, 3); B = floor_div(B - A, 2);
-            o[u] = lim(A); o[v] = lim(B); o[w] = lim(-A - B);
+            if (q.n == 3) { A = floor_div(A, 3); B = floor_div(B - A, 2); o[u] = lim(A); o[v] = lim(B); o[w] = lim(-A - B); return; }
+            A = std::clamp<int64_t>(A, -16320, 16320); B = std::clamp<int64_t>(B, -16320, 16320);
+            Pt d{q.v[w].x - q.v[u].x, q.v[w].y - q.v[u].y}, e{q.v[x].x - q.v[v].x, q.v[x].y - q.v[v].y};
+            int64_t gx = B * d.y - A * e.y, gy = A * e.x - B * d.x;
+            for (int k = 0; k < 4; k++) o[k] = lim(floor_div(gx * (16 * q.v[k].x - mx) + gy * (16 * q.v[k].y - my), 16 * area));
         };
         auto num = [&](int j, int k, int use, int a) {
             int z = k ? (a ? 2 : 0) : j ? 0 : left, t = k + 2 * (j > 0);
@@ -733,21 +742,27 @@ template <class C> bool code_slopes(C& c, const Mesh& m, const vector<uint32_t>&
         };
         int use = 0, tint = 0, r[3][2] = {};
         if (want) {
-            Sums s = want->of(m.poly(i));
+            Sums s = want->of(q);
             // a bit more contrast than the plain fit
             for (int j = 0; j < 3; j++) { s.cx[j] += 0.1 * (s.cx[j] - s.x * s.c[j] / s.w); s.cy[j] += 0.1 * (s.cy[j] - s.y * s.c[j] / s.w); }
-            Pt q[3] = {m.p[T.v[0]], m.p[T.v[1]], m.p[T.v[2]]};
-            double area = (double)cross(q[0], q[1], q[2]), bestj = 1e300;
+            double bestj = 1e300;
             auto error = [&](int j, int use, int a, int b) {
-                int o[3];
+                int o[4];
                 corners(j, use, a, b, o);
-                double gx = 0, gy = 0, z = f.base.c[j] / 16.0;
-                for (int k = 0; k < 3; k++) {
-                    Pt g = q[(k + 1) % 3], h = q[(k + 2) % 3];
-                    double t = o[k] / 16.0 / area;
-                    gx += t * (g.y - h.y); gy += t * (h.x - g.x); z += t * ((double)g.x * h.y - (double)g.y * h.x);
+                // the plane through the corners
+                double gx, gy, x0 = 0, y0 = 0;
+                Pt a0 = q.v[0], a1 = q.v[1], a2 = q.v[2];
+                if (q.n == 3) {
+                    double t = 16.0 * cross(a0, a1, a2), h1 = o[1] - o[0], h2 = o[2] - o[0];
+                    gx = (h1 * (a2.y - a0.y) - h2 * (a1.y - a0.y)) / t; gy = (h2 * (a1.x - a0.x) - h1 * (a2.x - a0.x)) / t;
+                    x0 = (a0.x + a1.x + a2.x) / 3.; y0 = (a0.y + a1.y + a2.y) / 3.;
+                } else {
+                    Pt a3 = q.v[3];
+                    double t = 16.0 * area, h = o[0] - o[2], g = o[1] - o[3];
+                    gx = (g * (a2.y - a0.y) - h * (a3.y - a1.y)) / t; gy = (h * (a3.x - a1.x) - g * (a2.x - a0.x)) / t;
+                    x0 = mx / 16.; y0 = my / 16.;
                 }
-                return want->wt[j] * s.err(j, z, gx, gy);
+                return want->wt[j] * s.err(j, f.base.c[j] / 16.0 - gx * x0 - gy * y0, gx, gy);
             };
             // cheapest pair for one channel from the minimum of the quadratic through six samples
             auto search = [&](int j, int t, int* out) {
@@ -778,9 +793,9 @@ template <class C> bool code_slopes(C& c, const Mesh& m, const vector<uint32_t>&
         for (int j = 0; j < 3; j++) {
             if (j && !tint) r[j][0] = r[j][1] = 0;
             else for (int k = 0; k < 2; k++) r[j][k] = code_number(c, num(j, k, use, r[j][0]), r[j][k]);
-            int o[3];
+            int o[4];
             corners(j, use, r[j][0], r[j][1], o);
-            for (int k = 0; k < 3; k++) f.c[k].c[j] = o[k];
+            for (int k = 0; k < q.n; k++) f.c[k].c[j] = o[k];
         }
         f.done = true;
         if constexpr (std::is_same<C, Decoder>::value) if (c.bad()) return false;
@@ -790,23 +805,30 @@ template <class C> bool code_slopes(C& c, const Mesh& m, const vector<uint32_t>&
 
 vector<Polygon> polygons(const Tiles& m, const vector<Fill>& fill) {
     vector<Polygon> polys;
-    for (size_t z = 0; z < m.order.size(); z++) if (fill[m.order[z]].n) { polys.push_back(m.polys[z]); polys.back().color = to_rgb(fill[m.order[z]].base); }
+    for (size_t z = 0; z < m.polys.size(); z++) if (fill[z].n) { polys.push_back(m.polys[z]); polys.back().color = to_rgb(fill[z].base); }
     return polys;
 }
 
-// each triangle with its colour slope at any size
-void draw(Image& out, const Mesh& m, const vector<Fill>& fill, int w, int h) {
+// each polygon with its colour slope at any size
+void draw(Image& out, const Tiles& m, const vector<Fill>& fill, int w, int h) {
     vector<Polygon> polys;
-    vector<const Fill*> from;
-    for (uint32_t i = 0; i < m.tri.size(); i++) if (fill[i].n) {
-        polys.push_back(m.poly(i));
-        from.push_back(&fill[i]);
-        for (int k = 0; k < 3; k++) { Pt& v = polys.back().v[k]; v = {map_px(v.x, w, out.w), map_px(v.y, h, out.h)}; }
+    vector<Fill> from;
+    for (size_t i = 0; i < m.polys.size(); i++) if (fill[i].n) for (int k = 2; k < m.polys[i].n; k++) {
+        const Polygon& q = m.polys[i];
+        Polygon t{};
+        t.n = 3;
+        from.push_back(fill[i]);
+        for (int j = 0; j < 3; j++) {
+            int a = j ? k - 2 + j : 0;
+            t.v[j] = {map_px(q.v[a].x, w, out.w), map_px(q.v[a].y, h, out.h)};
+            from.back().c[j] = fill[i].c[a];
+        }
+        polys.push_back(t);
     }
     parallel_for((int)polys.size(), [&](int i0, int i1) {
         for (int i = i0; i < i1; i++) {
             const Polygon& q = polys[i];
-            const Fill& f = *from[i];
+            const Fill& f = from[i];
             int64_t area = cross(q.v[0], q.v[1], q.v[2]);
             if (area <= 0) continue;
             spans(edges_of(q, out.w, out.h), 0, out.h, [&](int y, int xl, int xr) {
@@ -1217,12 +1239,12 @@ Coded write_mesh(const Grid& gr, const Field& rs, vector<Pt> cells, const vector
     size_t shape = e.out.size();
     t.order = tri_order(t.mesh, 96);
     vector<int32_t> mate;
-    if (!rs.smooth) code_joins(e, sm, t.mesh, t.order, [&](const uint32_t (&q)[4]) { return !sides.has(p[q[1]], p[q[3]]); }, mate);
+    code_joins(e, sm, t.mesh, t.order, [&](const uint32_t (&q)[4]) { return !sides.has(p[q[1]], p[q[3]]); }, mate);
     tile(t, mate);
     size_t joined = e.out.size();
     vector<Fill> fill;
     code_colours(e, t, gr.w, gr.h, quant, false, &rs, lam, fill);
-    if (rs.smooth) code_slopes(e, t.mesh, t.order, quant, &rs, lam, fill);
+    if (rs.smooth) code_slopes(e, t, quant, &rs, lam, fill);
     if (getenv("SHOW")) fprintf(stderr, "points %zu:%zu flips %zu joins %zu colours %zu polys %zu quant %d\n", cells.size(), points, shape - points, joined - shape, e.out.size() - joined, t.order.size(), quant);
     e.finish();
     int w = gr.w - 1, h = gr.h - 1;
@@ -1238,11 +1260,11 @@ int grid_for(const Image& img, size_t n) {
 }
 
 // the polygon fit with the prices of this format
-struct Rated {
+template <int N> struct Rated {
     struct Sum {
-        double s[5] = {};
-        Sum& operator+=(const Sum& o) { for (int c = 0; c < 5; c++) s[c] += o.s[c]; return *this; }
-        Sum& operator-=(const Sum& o) { for (int c = 0; c < 5; c++) s[c] -= o.s[c]; return *this; }
+        double s[N] = {};
+        Sum& operator+=(const Sum& o) { for (int c = 0; c < N; c++) s[c] += o.s[c]; return *this; }
+        Sum& operator-=(const Sum& o) { for (int c = 0; c < N; c++) s[c] -= o.s[c]; return *this; }
         friend Sum operator+(Sum a, const Sum& b) { return a += b; }
         friend Sum operator-(Sum a, const Sum& b) { return a -= b; }
     };
@@ -1250,26 +1272,47 @@ struct Rated {
     const Field& rs;
     const Grid& gr;
     int w, h;
-    double bit = 0, bits[4] = {};
+    double bit = 0, bits[4] = {}, lam = 0;
     Rated(const Field& rs, const Grid& gr) : rs(rs), gr(gr), w(gr.w), h(gr.h) {}
     void add(Sum& r, int y, int c) const {
         const double* a = &rs.pre[(((size_t)w + 1) * y + c) * rs.k];
-        for (int k = 0; k < 5; k++) r.s[k] += a[k];
+        if (N == 5) { for (int k = 0; k < 5; k++) r.s[k] += a[k]; return; }
+        for (int k = 0; k < 10; k++) r.s[k] += a[k];
+        r.s[N - 6] += a[0] * y; r.s[N - 5] += a[5] * y; r.s[N - 4] += a[0] * y * y;
+        for (int k = 0; k < 3; k++) r.s[N - 3 + k] += a[1 + k] * y;
+    }
+    Sums plane(const Sum& a) const {
+        Sums r;
+        r.w = a.s[0]; r.e = a.s[4]; r.x = a.s[N - 11]; r.xx = a.s[N - 10]; r.y = a.s[N - 6]; r.xy = a.s[N - 5]; r.yy = a.s[N - 4];
+        for (int j = 0; j < 3; j++) { r.c[j] = a.s[1 + j]; r.cx[j] = a.s[N - 9 + j]; r.cy[j] = a.s[N - 3 + j]; }
+        return r;
     }
     double error(const Sum& a) const {
         if (a.s[0] < 1e-6) return 0;
         double e = a.s[4];
         for (int j = 0; j < 3; j++) e -= rs.wt[j] * a.s[1 + j] * a.s[1 + j] / a.s[0];
+        if (N > 5) {
+            Sums r = plane(a);
+            double gain = -6 * lam, gx, gy;
+            for (int j = 0; j < 3; j++) gain += rs.wt[j] * r.slope(j, gx, gy);
+            e -= std::max(0., gain);
+        }
         return std::max(0., e);
     }
     template <class F> void pixels(const Sum& a, const Polygon& q, F&& f) const {
         double d = std::max(a.s[0], 1e-6);
-        float m[3] = {(float)(a.s[1] / d), (float)(a.s[2] / d), (float)(a.s[3] / d)};
+        double m[3][3] = {};
+        Sums r;
+        if (N > 5) r = plane(a);
+        for (int j = 0; j < 3; j++) {
+            if (N > 5) r.slope(j, m[j][1], m[j][2]);
+            m[j][0] = (a.s[1 + j] - m[j][1] * r.x - m[j][2] * r.y) / d;
+        }
         spans(edges_of(q, w, h), 0, h, [&](int y, int xl, int xr) {
             for (int x = xl; x <= xr; x++) {
                 size_t i = (size_t)y * w + x;
                 double e = 0;
-                for (int j = 0; j < 3; j++) { double z = rs.px[3 * i + j] - m[j]; e += rs.wt[j] * z * z; }
+                for (int j = 0; j < 3; j++) { double z = rs.px[3 * i + j] - m[j][0] - m[j][1] * x - m[j][2] * y; e += rs.wt[j] * z * z; }
                 f(x, y, (float)(e * rs.mask[i]));
             }
         });
@@ -1280,15 +1323,15 @@ struct Rated {
     double pay(Pt a) const { return bit * bits[gr.level(a)]; }
 };
 
-struct Quilt {
+template <int N> struct Quilt {
     Field rs;
     Grid gr;
-    Rated on;
-    fit::Mesh<Rated> f;
-    Quilt(const Image& img, int g) : rs(img, false), gr(img.w, img.h, g), on(rs, gr), f(on) {}
+    Rated<N> on;
+    fit::Mesh<Rated<N>> f;
+    Quilt(const Image& img, int g) : rs(img, N > 5), gr(img.w, img.h, g), on(rs, gr), f(on) {}
     vector<Pt> points() const { vector<Pt> r; for (size_t v = 4; v < f.p.size(); v++) if (!f.star[v].empty()) r.push_back(f.p[v]); return r; }
     void reprice(double share) {
-        static const double SC = K("SC", 1), RP = K("RP", 6.5), RO = K("RO", 3.2), RB = K("RB", 0);
+        static const double SC = K("SC", 0.4), RP = K("RP", N > 5 ? 11 : 8), RO = K("RO", 2), RB = K("RB", 0);
         on.bit = SC * share / 14.4;
         double n[4] = {1, 1, 1, 1}, rest = 4, b = RB;
         for (Pt a : points()) { n[gr.level(a)]++; rest++; }
@@ -1300,6 +1343,8 @@ struct Quilt {
         base -= 2 * std::log2(gr.g * (1 << gr.top()));
         for (int l = 0; l <= gr.top(); l++) on.bits[l] += base;
         f.price = on.bit * RP;
+        on.lam = on.bit * K("SL", 1);
+        for (size_t i = 0; i < f.q.size(); i++) if (N > 5 && f.q[i].n) f.err[i] = on.error(f.sums(f.q[i]));
         f.odd = on.bit * RO;
     }
     void run(int goal, int rounds) {
@@ -1316,7 +1361,7 @@ struct Quilt {
         for (int k = 0; k < 3; k++) { f.move(goal, 3, k == 0); f.grow(goal); }
     }
     void resize(int goal) { f.shrink(goal); f.grow(goal); reprice(0.6 * f.total() / f.count); f.move(goal, 2, false); }
-    int step() const { return std::clamp((int)std::lround(8 * std::log2(std::sqrt(K("QP", 0.25) * f.total() / std::max<size_t>(points().size(), 1)) / 4 + 1e-9)), 0, MAX_STEP); }
+    int step() const { return std::clamp((int)std::lround(8 * std::log2(std::sqrt(K("QP", N > 5 ? 0.2 : 0.32) * f.total() / std::max<size_t>(points().size(), 1)) / 4 + 1e-9)), 0, MAX_STEP); }
     Coded write(int quant) const {
         vector<Pt> cells;
         for (Pt a : points()) cells.push_back({(a.x + gr.g - 1) / gr.g, (a.y + gr.g - 1) / gr.g});
@@ -1331,26 +1376,41 @@ Coded write_lpc(const Fit& f, int quant) { return write_mesh(f.gr, f.rs, f.cells
 bool fits_format(const Image& img) {
     return img.w >= 2 && img.h >= 2 && img.w <= MAX_DIM && img.h <= MAX_DIM && img.size() <= (size_t)MAX_PIXELS;
 }
-vector<uint8_t> finish(const Fit& f, int quant, Coded& c, Image* recon, LpcInfo* info) {
+vector<uint8_t> finish(const Image& img, const Field& rs, const Grid& gr, int quant, Coded& c, Image* recon, LpcInfo* info) {
     vector<Polygon> polys = polygons(c.tiles, c.fill);
-    if (info) *info = {(int)f.count, (int)polys.size(), f.gr.g, quant, c.point_bytes, c.bytes.size() - HEADER - c.point_bytes};
-    if (!f.rs.smooth) {
-        if (recon) { *recon = Image(f.gr.w, f.gr.h); rasterize(*recon, polys); }
+    if (info) *info = {(int)c.tiles.mesh.p.size() - 4, (int)polys.size(), gr.g, quant, c.point_bytes, c.bytes.size() - HEADER - c.point_bytes};
+    if (!rs.smooth) {
+        if (recon) { *recon = Image(gr.w, gr.h); rasterize(*recon, polys); }
         return std::move(c.bytes);
     }
-    Image plain(f.gr.w, f.gr.h), best;
-    draw(plain, c.tiles.mesh, c.fill, f.gr.w, f.gr.h);
+    Image plain(gr.w, gr.h), best;
+    draw(plain, c.tiles, c.fill, gr.w, gr.h);
     double low = 1e300;
     for (int k = 0; k < 4; k++) {
         Image o = plain;
         soften(o, k * BLUR);
         double e = 0;
-        for (size_t i = 0; i < o.size(); i++) { int r = o.px[i].r - f.src.px[i].r, g = o.px[i].g - f.src.px[i].g, b = o.px[i].b - f.src.px[i].b; e += f.rs.mask[i] * (r * r + g * g + b * b); }
-        if (e < low) { low = e; best = std::move(o); c.bytes[3] = (uint8_t)(2 << 4 | k << 2 | (f.gr.g - 1)); }
+        for (size_t i = 0; i < o.size(); i++) { int r = o.px[i].r - img.px[i].r, g = o.px[i].g - img.px[i].g, b = o.px[i].b - img.px[i].b; e += rs.mask[i] * (r * r + g * g + b * b); }
+        if (e < low) { low = e; best = std::move(o); c.bytes[3] = (uint8_t)(2 << 4 | k << 2 | (gr.g - 1)); }
     }
     seal(c.bytes);
     if (recon) *recon = std::move(best);
     return std::move(c.bytes);
+}
+template <int N> vector<uint8_t> quilt(const Image& img, size_t max_bytes, int rounds, Image* recon, LpcInfo* info) {
+    int n = (int)(max_bytes * 8 / (N > 5 ? 26 : 19));
+    Quilt<N> f(img, grid_for(img, (size_t)n));
+    f.run(n, rounds);
+    Coded c;
+    int q = 0;
+    for (int it = 0; it < 6; it++) {
+        c = f.write(q = f.step());
+        if (c.bytes.size() <= max_bytes && c.bytes.size() * 100 > max_bytes * 98) break;
+        n = (int)(f.f.count * std::clamp(max_bytes * 0.992 / c.bytes.size(), 0.3, 3.));
+        f.resize(n);
+    }
+    while (q < MAX_STEP && c.bytes.size() > max_bytes) c = f.write(++q);
+    return c.bytes.size() > max_bytes ? vector<uint8_t>() : finish(img, f.rs, f.gr, q, c, recon, info);
 }
 }
 
@@ -1360,24 +1420,14 @@ vector<uint8_t> encode_lpc(const Image& img, const Params& p, Image* recon, LpcI
     Fit f(img, grid_for(img, n), p.smooth);
     f.tune(n, p.effort);
     Coded c = write_lpc(f, f.step());
-    return finish(f, f.step(), c, recon, info);
+    return finish(img, f.rs, f.gr, f.step(), c, recon, info);
 }
 
 vector<uint8_t> encode_lpc_size(const Image& img, const Params& p, size_t max_bytes, Image* recon, LpcInfo* info) {
     if (!fits_format(img)) return {};
     if (K("POLY", 0) > 0) {
-        int n = (int)(max_bytes * 8 / 19), eff = (int)K("POLY", 0);
-        Quilt f(img, grid_for(img, (size_t)n));
-        f.run(n, eff);
-        Coded c;
-        for (int it = 0; it < 6; it++) {
-            c = f.write(f.step());
-            if (c.bytes.size() <= max_bytes && c.bytes.size() * 100 > max_bytes * 98) break;
-            n = (int)(f.f.count * std::clamp(max_bytes * 0.992 / c.bytes.size(), 0.3, 3.));
-            f.resize(n);
-        }
-        if (c.bytes.size() > max_bytes) for (int q = f.step() + 1; q <= MAX_STEP && c.bytes.size() > max_bytes; q++) c = f.write(q);
-        if (c.bytes.size() <= max_bytes) return std::move(c.bytes);
+        vector<uint8_t> b = p.smooth ? quilt<16>(img, max_bytes, (int)K("POLY", 0), recon, info) : quilt<5>(img, max_bytes, (int)K("POLY", 0), recon, info);
+        if (!b.empty()) return b;
     }
     size_t n = max_bytes * 8 / 22;
     auto rescale = [&](const Fit& f, size_t size) { return (size_t)(f.count * std::clamp((double)max_bytes / size, 0.3, 3.0)); };
@@ -1410,7 +1460,7 @@ vector<uint8_t> encode_lpc_size(const Image& img, const Params& p, size_t max_by
                 c = std::move(finer);
                 q--;
             }
-            return finish(f, q, c, recon, info);
+            return finish(img, f.rs, f.gr, q, c, recon, info);
         }
         if (!f.count) return {};
         f.prune(f.count - f.count / 20 - 1);
@@ -1440,9 +1490,9 @@ bool parse(const uint8_t* d, size_t n, Decoded& o) {
     auto none = [](const uint32_t (&)[4]) { return false; };
     if (!old && !code_flips(c, sm, m, none)) return false;
     o.tiles.order = tri_order(m, 96);
-    if (!old && !o.smooth) code_joins(c, sm, m, o.tiles.order, none, mate);
+    if (!old) code_joins(c, sm, m, o.tiles.order, none, mate);
     tile(o.tiles, mate);
-    return code_colours(c, o.tiles, o.w, o.h, quant, old, nullptr, 0, o.fill) && (!o.smooth || code_slopes(c, m, o.tiles.order, quant, nullptr, 0, o.fill));
+    return code_colours(c, o.tiles, o.w, o.h, quant, old, nullptr, 0, o.fill) && (!o.smooth || code_slopes(c, o.tiles, quant, nullptr, 0, o.fill));
 }
 }
 
@@ -1459,7 +1509,7 @@ bool decode_lpc(const uint8_t* d, size_t n, Image& out, int W, int H) {
     Decoded o;
     if (!parse(d, n, o)) return false;
     out = Image(W ? W : o.w, H ? H : o.h);
-    if (o.smooth) draw(out, o.tiles.mesh, o.fill, o.w, o.h);
+    if (o.smooth) draw(out, o.tiles, o.fill, o.w, o.h);
     else out = render_scaled(polygons(o.tiles, o.fill), o.w, o.h, out.w, out.h, 1, {0, 0, 0});
     if (out.w == o.w && out.h == o.h) soften(out, o.blur);
     return true;
