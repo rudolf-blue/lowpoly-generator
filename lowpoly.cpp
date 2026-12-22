@@ -1819,7 +1819,7 @@ static const char* USAGE =
 "  --aa N             supersample N x N then average down, 1 to 8 (1)\n"
 "  --points N         interior sample points (10000)\n"
 "  --polys N          fit at most N polygons, slower, keeps more detail than --points\n"
-"  --effort N         rounds for --polys and .lpc, 0 to 100 (8)\n"
+"  --effort N         rounds for --polys, above 8 also a slower fit for .lpc, 0 to 100 (8)\n"
 "  --size BYTES       best .lpc output that fits, instead of --points\n"
 "  --fill MODE        flat | smooth, colour slopes inside the triangles of a .lpc (flat)\n"
 "  --levels N         grid levels for density weighting (150)\n"
@@ -3208,6 +3208,25 @@ static void test_lpc() {
         CHECK(encode_lpc_size(a, p, 11).empty());
     }
 
+    // the slow fit has flips and quads
+    vector<uint8_t> slow[2];
+    p.effort = 10;
+    for (bool smooth : {false, true}) {
+        p.smooth = smooth;
+        auto& b = slow[smooth];
+        for (size_t cap : {60, 1500}) {
+            b = encode_lpc_size(a, p, cap, &r);
+            CHECK(trip(a, b, r) && b.size() <= cap);
+        }
+        CHECK(decode_lpc_mesh(b.data(), b.size(), dw, dh, dp) && std::any_of(dp.begin(), dp.end(), [](auto& q) { return q.n == 4; }));
+        pool_init(1);
+        CHECK(encode_lpc_size(a, p, 1500, &r1) == b && trip(a, b, r1));
+        pool_init(0);
+        for (auto [w, h] : {std::pair{2, 2}, {3, 2}, {2, 300}, {65, 63}}) { Image c = noise(w, h, 5); CHECK(trip(c, encode_lpc_size(c, p, 200, &r), r)); }
+    }
+    p.effort = 8;
+    p.smooth = false;
+
     // written by the first version of the format
     const vector<uint8_t> first = {
         76, 80, 67, 16, 47, 0, 35, 0, 26, 144, 186, 255, 255, 254, 108, 164, 110, 214, 58, 77, 67, 194, 145, 176, 174, 203, 197, 162, 163,
@@ -3223,7 +3242,7 @@ static void test_lpc() {
 
     Image o;
     CHECK(!decode_lpc(nullptr, 0, o));
-    for (auto& whole : {many, slopes, first}) {
+    for (auto& whole : {many, slopes, first, slow[0], slow[1]}) {
         for (size_t n = 0; n < whole.size(); n++) CHECK(!decode_lpc(whole.data(), n, o));
         for (size_t i = 0; i < whole.size() * 8; i++) {
             auto b = whole;
@@ -3242,8 +3261,9 @@ static void test_lpc() {
         b[9] = (uint8_t)c; b[10] = (uint8_t)(c >> 8);
     };
     int drawn = 0;
-    for (int i = 0; i < 4000; i++) {
-        auto b = i % 4 == 0 ? first : i % 4 == 1 ? many : i % 4 == 2 ? sized : slopes;
+    const vector<uint8_t>* whole[] = {&first, &many, &sized, &slopes, &slow[0], &slow[1]};
+    for (int i = 0; i < 6000; i++) {
+        auto b = *whole[i % 6];
         if (trand(4) == 0) b.resize(11 + trand((uint32_t)b.size() - 10));
         if (trand(4) == 0) { b[4] = (uint8_t)trand(256); b[5] = (uint8_t)trand(4); b[6] = (uint8_t)trand(256); b[7] = (uint8_t)trand(4); }
         if (trand(4) == 0) b[3] = (uint8_t)(16 + trand(32));

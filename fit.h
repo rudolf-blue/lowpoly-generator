@@ -157,7 +157,7 @@ template <class T> struct Mesh {
             double l = (double)(x[k] * x[k] + y[k] * y[k]) * (x[k + 1] * x[k + 1] + y[k + 1] * y[k + 1]);
             if (t * t < worst * l) worst = t * t / l;
         }
-        return worst < SHARP * SHARP ? 1 + THIN * (1 - std::sqrt(worst) / SHARP) : 1;
+        return worst < SHARP * SHARP ? 1 + (T::RATE ? THIN / 2 : THIN) * (1 - std::sqrt(worst) / SHARP) : 1;
     }
     bool on_side(Pt a, Pt b, Pt x) const {
         return (a.x == b.x && a.x == x.x && (x.x == 0 || x.x == w - 1) && std::min(a.y, b.y) < x.y && x.y < std::max(a.y, b.y)) ||
