@@ -7,3 +7,4 @@ out/
 *-lowpoly.png
 !docs/img/*-lowpoly.png
 *.lpc
+__pycache__/
