@@ -221,33 +221,43 @@ counted, there is no coder for it:
 
 About 40% of the file is points and 60% is colours.
 
-Against `cjpeg -optimize -progressive` (4:2:0) and WebP, at about 0.1 bits per
-pixel. The JPEG and WebP columns are the bytes they need for the same score. A
-dash means their lowest quality already scores higher. The last two columns
-are the bits per pixel where JPEG catches up.
+The table is JPEG bytes divided by `.lpc` bytes at the same score, so above 1
+means the `.lpc` is smaller. SSIM and MS-SSIM are on luma. JPEG can shrink the
+photo to 75, 50, 35 or 25% before saving, and is scaled back up for scoring.
+The smallest one that reaches the score counts. Photos are at most 1000 pixels
+on the long side.
 
-| image | .lpc | vs raw | PSNR | SSIM | JPEG, PSNR | JPEG, SSIM | WebP, PSNR | even at, PSNR | even at, SSIM |
-|---|---|---|---|---|---|---|---|---|---|
-| kodim04 | 4,888 | 241x | 28.7 | 0.728 | 12,565 | 8,412 | 6,304 | 1.13 | 0.29 |
-| kodim05 | 4,807 | 245x | 21.8 | 0.539 | 13,561 | 8,979 | - | 1.61 | 0.56 |
-| kodim08 | 4,902 | 241x | 20.3 | 0.538 | 11,239 | 8,073 | - | 0.94 | 0.38 |
-| kodim15 | 4,911 | 240x | 29.4 | 0.784 | 14,195 | 9,719 | 6,342 | over 1.9 | 0.35 |
-| kodim19 | 4,806 | 245x | 25.6 | 0.684 | 9,496 | 7,814 | - | 0.71 | 0.24 |
-| kodim24 | 4,815 | 245x | 23.4 | 0.618 | 11,146 | 8,108 | - | 1.93 | 0.33 |
-| canny-flower | 6,324 | 240x | 33.5 | 0.904 | 15,148 | 12,003 | 7,221 | 0.78 | 0.25 |
-| flower | 8,861 | 242x | 33.4 | 0.882 | 17,706 | 12,194 | 9,213 | 0.45 | 0.16 |
-| monarch | 15,812 | 240x | 29.7 | 0.847 | 29,487 | 25,775 | 17,035 | 0.34 | 0.21 |
-| moto-butterfly | 56,862 | 240x | 33.0 | 0.910 | 84,382 | 73,805 | 43,016 | 0.23 | 0.14 |
+| bits per pixel | PSNR | SSIM | MS-SSIM | photos where `.lpc` is smaller |
+|---|---|---|---|---|
+| 0.02 | 2.16 | 2.03 | 1.52 | 10, 10, 10 of 10 |
+| 0.05 | 1.82 | 1.43 | 1.12 | 10, 9, 6 |
+| 0.1 | 1.75 | 1.11 | 0.91 | 10, 6, 3 |
+| 0.2 | 1.59 | 0.95 | 0.76 | 10, 5, 0 |
+| 0.4 | 1.37 | 0.78 | 0.64 | 9, 2, 0 |
 
-So it beats JPEG for tiny files and loses for normal ones. By SSIM, which is
-closer to what the eye sees, JPEG is ahead from about 0.15 to 0.55 bits per
-pixel up, and photos on the web usually use more than that. WebP passes it
-earlier, at about 0.1 to 0.4 by PSNR.
+Those are medians. Per photo, as PSNR / SSIM / MS-SSIM:
 
-JPEG is bad at this size, and shrinking the photo first helps it a lot. A
-JPEG of a half, quarter or eighth size copy, scaled back up, still needs 1.3
-to 2.9 times the bytes at 0.1 bits per pixel by PSNR on nine of the ten. By
-SSIM it already wins on three of the four example photos.
+| image | 0.02 | 0.1 | 0.4 |
+|---|---|---|---|
+| kodim04 | 3.19 / 2.14 / 1.84 | 2.01 / 1.16 / 0.95 | 1.40 / 0.83 / 0.74 |
+| kodim05 | 2.09 / 2.23 / 1.44 | 2.03 / 1.49 / 1.07 | 1.54 / 1.05 / 0.85 |
+| kodim08 | 1.96 / 1.97 / 1.54 | 1.69 / 1.36 / 1.05 | 1.38 / 1.00 / 0.82 |
+| kodim15 | 4.46 / 3.72 / 2.34 | 2.57 / 1.54 / 1.14 | 1.52 / 0.92 / 0.75 |
+| kodim19 | 2.12 / 1.98 / 1.46 | 1.52 / 1.05 / 0.73 | 1.17 / 0.73 / 0.54 |
+| kodim24 | 2.08 / 2.09 / 1.54 | 1.81 / 1.25 / 0.88 | 1.48 / 0.88 / 0.69 |
+| canny-flower | 3.48 / 2.08 / 1.83 | 2.09 / 0.99 / 0.88 | 1.36 / 0.61 / 0.57 |
+| flower | 2.33 / 1.02 / 1.30 | 1.35 / 0.44 / 0.57 | 0.97 / 0.38 / 0.44 |
+| monarch | 2.06 / 1.64 / 1.49 | 1.50 / 0.95 / 0.83 | 1.15 / 0.60 / 0.52 |
+| moto-butterfly | 2.20 / 1.70 / 1.51 | 1.55 / 0.88 / 0.94 | 1.26 / 0.59 / 0.59 |
+
+So it only beats JPEG for really tiny files, around 2 KB for a 1000x750 photo.
+PSNR likes it much more than the other two do. By MS-SSIM, JPEG is ahead on
+most photos from 0.1 bits per pixel, and photos on the web usually use more
+than that. An older version of this table only had full size JPEGs, which made
+JPEG look a lot worse than it is.
+
+WebP was only tested at full size. It passes `.lpc` at about 0.1 to 0.4 bits
+per pixel by PSNR.
 
 Running JPEG on the polygon bytes themselves does not work. On kodim08 at
 3000 points, quality 75 cuts the 18 KB of colours to 9.3 KB, where the range
@@ -257,5 +267,6 @@ pixels.
 The codec's constants were tuned on six other Kodak images. The example photos
 were JPEGs to begin with.
 
-`scripts/lpc.py` prints the JPEG and WebP numbers for any images. It needs numpy,
-scipy, pillow, cjpeg and ImageMagick.
+`scripts/lpc.py` compares against full size JPEG and WebP for any images, so its
+JPEG numbers are worse than the ones above. It needs numpy, scipy, pillow, cjpeg
+and ImageMagick.
