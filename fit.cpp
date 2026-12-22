@@ -31,7 +31,7 @@ struct Patch {
     double gain() const { return was - now; }
 };
 
-struct Pick { double key; uint32_t v, id[3]; int n; Pt x; int grown; bool add; };
+struct Pick { double key; uint32_t v, id[5]; int n = 0; Pt x; int grown; bool add; };
 
 struct Fit {
     const Image& src;
@@ -344,7 +344,9 @@ struct Fit {
         Hole o(*this);
         if (!o.open(id, n, NONE)) return;
         double e;
-        Pt x = o.search(centre(id, n), reach(id, n), e);
+        static const int WARM = (int)KN("WARM", 1);
+        bool warm = WARM && n > WARM && best.add;
+        Pt x = o.search(warm ? best.x : centre(id, n), warm ? std::max(1, reach(id, n) / 2) : reach(id, n), e);
         for (int add = 0; add < 2; add++) {
             if ((add ? o.fill(x, true) : o.fill(true)) == INFINITY) continue;
             int g = o.r.grown();
@@ -354,21 +356,22 @@ struct Fit {
             if (key > best.key) { best = {key, NONE, {}, n, x, g, add == 1}; std::copy(id, id + n, best.id); }
         }
     }
-    // best split of polygon i alone or with neighbours
+    // best split near polygon i with neighbours added while they help
     Pick grow_at(uint32_t i) const {
+        static const int WIDE = (int)KN("WIDE", 4);
         Pick best{0, NONE, {i}, 1, {}, 0, false};
         try_split(best, &i, 1);
-        uint32_t next[4];
-        for (int k = 0; k < q[i].n; k++) {
-            next[k] = across(i, k);
-            if (next[k] != NONE && (err[next[k]] < err[i] || (err[next[k]] == err[i] && next[k] > i))) {
-                uint32_t id[2] = {i, next[k]};
-                try_split(best, id, 2);
+        uint32_t id[5] = {i};
+        for (int n = 1; n < WIDE; n++) {
+            for (int j = 0; j < n; j++) for (int k = 0; k < q[id[j]].n; k++) {
+                uint32_t o = across(id[j], k);
+                if (o == NONE || std::find(id, id + n, o) != id + n) continue;
+                if (n == 1 && !(err[o] < err[i] || (err[o] == err[i] && o > i))) continue;
+                id[n] = o;
+                try_split(best, id, n + 1);
             }
-        }
-        if (KN("TRI", 0)) for (int k = 0; k < q[i].n; k++) for (int l = 0; l < k; l++) if (next[k] != NONE && next[l] != NONE) {
-            uint32_t id[3] = {i, next[l], next[k]};
-            try_split(best, id, 3);
+            if (best.n <= n) break;
+            std::copy(best.id, best.id + best.n, id);
         }
         return best;
     }
@@ -435,8 +438,9 @@ struct Fit {
             vector<uint32_t> todo;
             for (uint32_t i = 0; i < q.size(); i++) {
                 if (!q[i].n) { all[i].key = 0; continue; }
-                if (dirty_q[i]) { dirty_q[i] = 0; todo.push_back(i); }
+                if (dirty_q[i] || std::any_of(all[i].id, all[i].id + all[i].n, [&](uint32_t j) { return dirty_q[j]; })) todo.push_back(i);
             }
+            std::fill(dirty_q.begin(), dirty_q.end(), 0);
             parallel_for((int)todo.size(), [&](int b, int e) { for (int i = b; i < e; i++) all[todo[i]] = grow_at(todo[i]); });
             vector<Pick> c;
             for (auto& a : all) if (a.key > 0) c.push_back(a);
