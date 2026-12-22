@@ -3047,6 +3047,89 @@ static void test_scaled() {
     CHECK(sv.find('.', sv.find("<path")) == std::string::npos);
 }
 
+static void test_lpc() {
+    auto noise = [](int w, int h, int cells) {
+        Image a(w, h);
+        vector<Rgb> c(97);
+        for (auto& q : c) q = {uint8_t(trand(256)), uint8_t(trand(256)), uint8_t(trand(256))};
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) a.at(x, y) = c[(size_t)(x / cells * 31 + y / cells * 7 + (x + y > w / 2 ? 5 : 0)) % 97];
+        return a;
+    };
+    Params p;
+    auto trip = [&](const Image& a, const vector<uint8_t>& b, const Image& recon) {
+        Image o;
+        return !b.empty() && decode_lpc(b.data(), b.size(), o) && o.w == a.w && o.h == a.h && o.px == recon.px;
+    };
+    for (auto [w, h] : {std::pair{2, 2}, {2, 3}, {3, 2}, {5, 5}, {2, 300}, {300, 2}, {1000, 3}, {3, 1000}, {64, 64}, {65, 63}, {257, 131}, {640, 480}})
+        for (int n : {0, 1, 7, 200, 3000}) {
+            Image a = noise(w, h, 1 + (int)trand(20)), r;
+            p.points = n;
+            LpcInfo li{};
+            auto b = encode_lpc(a, p, &r, &li);
+            CHECK(trip(a, b, r));
+            CHECK(li.points <= n && b.size() == 11 + li.point_bytes + li.colour_bytes);
+        }
+    CHECK(encode_lpc(Image(1, 9), p).empty() && encode_lpc_size(Image(9, 1), p, 1000).empty());
+    Image flat(123, 77, {200, 30, 90}), r;
+    auto fb = encode_lpc(flat, p, &r);
+    CHECK(fb.size() < 30 && trip(flat, fb, r) && psnr(flat, r) > 45);
+
+    // every point kept on a small image
+    Image tiny = noise(9, 7, 1);
+    p.points = 1000;
+    CHECK(trip(tiny, encode_lpc(tiny, p, &r), r) && psnr(tiny, r) > 15);
+
+    Image a = noise(400, 300, 17), r1, r2;
+    p.points = 900;
+    auto many = encode_lpc(a, p, &r1), sized = encode_lpc_size(a, p, 2000);
+    pool_init(1);
+    CHECK(trip(a, many, r1) && encode_lpc(a, p, &r2) == many && r1.px == r2.px && encode_lpc_size(a, p, 2000) == sized);
+    pool_init(0);
+    CHECK(trip(a, many, r2));
+
+    double last = 0;
+    for (size_t cap : {60, 300, 1000, 4000, 20000}) {
+        auto b = encode_lpc_size(a, p, cap, &r);
+        CHECK(trip(a, b, r) && b.size() <= cap && psnr(a, r) >= last);
+        last = psnr(a, r);
+    }
+    CHECK(encode_lpc_size(a, p, 11).empty());
+
+    Image o;
+    CHECK(!decode_lpc(nullptr, 0, o));
+    for (size_t n = 0; n < many.size(); n++) CHECK(!decode_lpc(many.data(), n, o));
+    for (size_t i = 0; i < many.size() * 8; i++) {
+        auto b = many;
+        b[i / 8] ^= (uint8_t)(1 << (i % 8));
+        CHECK(!decode_lpc(b.data(), b.size(), o));
+    }
+    // valid checksum over broken data
+    auto crc = [](vector<uint8_t>& b) {
+        uint16_t c = 0xFFFF;
+        for (size_t i = 0; i < b.size(); i++) {
+            if (i == 9 || i == 10) continue;
+            c ^= (uint16_t)(b[i] << 8);
+            for (int k = 0; k < 8; k++) c = (uint16_t)(c & 0x8000 ? c << 1 ^ 0x1021 : c << 1);
+        }
+        b[9] = (uint8_t)c; b[10] = (uint8_t)(c >> 8);
+    };
+    int drawn = 0;
+    for (int i = 0; i < 1500; i++) {
+        auto b = i & 1 ? many : sized;
+        if (trand(4) == 0) b.resize(11 + trand((uint32_t)b.size() - 10));
+        if (trand(4) == 0) { b[4] = (uint8_t)trand(256); b[5] = (uint8_t)trand(4); b[6] = (uint8_t)trand(256); b[7] = (uint8_t)trand(4); }
+        if (trand(4) == 0) b[3] = (uint8_t)(16 + trand(4));
+        for (int k = (int)trand(6); k--;) if (b.size() > 11) b[11 + trand((uint32_t)b.size() - 11)] = (uint8_t)trand(256);
+        crc(b);
+        drawn += decode_lpc(b.data(), b.size(), o);
+    }
+    CHECK(drawn > 0);
+
+    int q = 0;
+    size_t js = jpeg_size(a, 25, &q);
+    CHECK(js > 0 && q >= 1 && jpeg_size(a, 1, &q) > 0 && q == 1 && jpeg_size(a, 98, &q) == 0);
+}
+
 int main() {
     pool_init(0);
     test_pool();
@@ -3062,6 +3145,7 @@ int main() {
     test_raster();
     test_png();
     test_scaled();
+    test_lpc();
     test_gpu();
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
     puts("ok");
