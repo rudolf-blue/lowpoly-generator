@@ -267,6 +267,9 @@ pixels.
 The codec's constants were tuned on six other Kodak images. The example photos
 were JPEGs to begin with.
 
+`scripts/jpeg.py` makes the two tables above for any images. It needs numpy, scipy
+and pillow.
+
 `scripts/lpc.py` compares against full size JPEG and WebP for any images, so its
 JPEG numbers are worse than the ones above. It needs numpy, scipy, pillow, cjpeg
 and ImageMagick.
