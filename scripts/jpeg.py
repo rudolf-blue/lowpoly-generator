@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# jpeg bytes over .lpc bytes at the same psnr and ssim and ms-ssim
+# jpeg bytes over .lpc bytes at the same score
 import io, os, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
 
@@ -9,9 +9,10 @@ from scipy.ndimage import gaussian_filter
 
 from lpc import HERE, luma
 
-BPP = [0.02, 0.05, 0.1, 0.2, 0.4]
+BPP = [0.01, 0.02, 0.05, 0.1, 0.2, 0.4]
 SCALES = [1, 0.75, 0.5, 0.35, 0.25]
 QUALITY = [1, 3, 5, 8, 12, 17, 25, 35, 50, 65, 80, 92]
+NAMES = ["PSNR", "SSIM", "MS-SSIM", "GMSD", "VIF"]
 WEIGHTS = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333]
 
 
@@ -19,14 +20,52 @@ def blur(x):
     return gaussian_filter(x, 1.5, truncate=3.5)
 
 
+def half(a):
+    h, w = a.shape[0] // 2 * 2, a.shape[1] // 2 * 2
+    return (a[:h:2, :w:2] + a[1:h:2, :w:2] + a[:h:2, 1:w:2] + a[1:h:2, 1:w:2]) / 4
+
+
 def pyramid(a):
     out = []
     for _ in WEIGHTS:
         m = blur(a)
         out.append((a, m, blur(a * a) - m * m))
-        h, w = a.shape[0] // 2 * 2, a.shape[1] // 2 * 2
-        a = (a[:h:2, :w:2] + a[1:h:2, :w:2] + a[:h:2, 1:w:2] + a[1:h:2, 1:w:2]) / 4
+        a = half(a)
     return out
+
+
+def edges(a):
+    a = half(a)
+    x = sum(a[i:a.shape[0] - 2 + i, :-2] - a[i:a.shape[0] - 2 + i, 2:] for i in range(3)) / 3
+    y = sum(a[:-2, i:a.shape[1] - 2 + i] - a[2:, i:a.shape[1] - 2 + i] for i in range(3)) / 3
+    return np.hypot(x, y)
+
+
+# lower is better so the sign is flipped
+def gmsd(a, b):
+    a, b = edges(a), edges(b)
+    return -((2 * a * b + 170) / (a * a + b * b + 170)).std()
+
+
+# pixel domain version
+def vif(a, b):
+    num = den = 0
+    for n in (17, 9, 5, 3):
+        r = n // 2
+        f = lambda x: gaussian_filter(x, n / 5, radius=r)[r:-r, r:-r]
+        if n < 17:
+            a, b = f(a)[::2, ::2], f(b)[::2, ::2]
+        ma, mb = f(a), f(b)
+        va = np.maximum(0, f(a * a) - ma * ma)
+        vb = np.maximum(0, f(b * b) - mb * mb)
+        ab = f(a * b) - ma * mb
+        g = ab / (va + 1e-10)
+        noise = vb - g * ab
+        noise[g < 0] = vb[g < 0]
+        g[(g < 0) | (va < 1e-10) | (vb < 1e-10)] = 0
+        num += np.log1p(g * g * va / (np.maximum(noise, 1e-10) + 2)).sum()
+        den += np.log1p(va / 2).sum()
+    return num / den
 
 
 def scores(ref, levels, img):
@@ -39,7 +78,8 @@ def scores(ref, levels, img):
         if k == 0:
             ssim = full.mean()
         ms *= max(0, (full if k == 4 else c).mean()) ** WEIGHTS[k]
-    return psnr, ssim, ms
+    a, b = levels[0][0].astype(float), luma(x)
+    return psnr, ssim, ms, gmsd(a, b), vif(a, b)
 
 
 def jpegs(im, ref, levels, scale):
@@ -83,22 +123,25 @@ def measure(path):
             subprocess.run([f"{HERE}/lowpoly", ppm, "-q", "--threads", "1", "--size", str(size), "-o", lpc], check=True)
             subprocess.run([f"{HERE}/lowpoly", lpc, "-q", "-o", out], check=True)
             got = scores(ref, levels, Image.open(out))
-            rows.append([need(curves, k + 1, got[k]) / os.path.getsize(lpc) for k in range(3)])
+            rows.append([need(curves, k + 1, got[k]) / os.path.getsize(lpc) for k in range(len(NAMES))])
     return rows
 
 
-def show(name, rows, form="{:.2f}"):
-    print(f"| {name} | " + " | ".join(" / ".join(form.format(x) for x in r) for r in rows) + " |")
+def table(head, rows):
+    print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
+    for r in rows:
+        print("| " + " | ".join(r) + " |")
+    print()
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("usage: jpeg.py image...")
-    print("| image | " + " | ".join(map(str, BPP)) + " |")
-    print("|" + "---|" * (len(BPP) + 1))
     with ProcessPoolExecutor(6) as ex:
         done = np.array(list(ex.map(measure, sys.argv[1:])))
-    for path, rows in zip(sys.argv[1:], done):
-        show(os.path.splitext(os.path.basename(path))[0], rows)
-    show("median", np.nanmedian(done, 0))
-    show("lpc smaller", (done > 1).sum(0), "{}")
+    worst = np.nanmin(done, 2)
+    form = "{:.2f}".format
+    table(["bits per pixel", *NAMES, "smaller on all five"],
+          [[str(b), *map(form, np.nanmedian(done[:, i], 0)), f"{(worst[:, i] > 1).sum()} of {len(done)}"] for i, b in enumerate(BPP)])
+    names = [os.path.splitext(os.path.basename(p))[0] for p in sys.argv[1:]]
+    table(["image", *map(str, BPP)], [[n, *map(form, w)] for n, w in zip(names, worst)])
