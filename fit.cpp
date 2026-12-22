@@ -355,10 +355,9 @@ struct Fit {
         for (int add = 0; add < 2; add++) {
             if ((add ? o.fill(x, true) : o.fill(true)) == INFINITY) continue;
             int g = o.r.grown();
-            double less = o.r.gain() + g * price;
-            if (less <= 1e-6 || (!g && o.r.gain() <= 1e-6)) continue;
-            double key = g > 0 ? less / g : 1e30;
-            if (key > best.key) { best = {key, NONE, {}, n, x, g, add == 1}; std::copy(id, id + n, best.id); }
+            if (g <= 0) continue;
+            double key = (o.r.gain() + g * price) / g;
+            if (key > std::max(best.key, 1e-6)) { best = {key, NONE, {}, n, x, g, add == 1}; std::copy(id, id + n, best.id); }
         }
     }
     // best split near polygon i with neighbours added while they help
