@@ -133,8 +133,8 @@ starts from one rectangle and splits it where a new point removes the most
 error. Then each round moves the points, takes out up to half of the polygons
 that matter least, and splits again where it helps most. Triangles and quads
 are chosen together, and thin corners cost extra. It ignores `--points`,
-`--refine`, `--flip`, `--relax` and `--merge`. `--effort 1` keeps most of the
-gain in about half the time.
+`--refine`, `--flip`, `--relax` and `--merge`. `--effort 1` keeps about 60%
+of the gain in 40% of the time.
 
 ## 4. Results
 
