@@ -1819,6 +1819,8 @@ static const char* USAGE =
 "  --scale F          output size multiplier, 0.01 to 100 (1)\n"
 "  --aa N             supersample N x N then average down, 1 to 8 (1)\n"
 "  --points N         interior sample points (10000)\n"
+"  --polys N          fit at most N polygons, slower, keeps more detail than --points\n"
+"  --effort N         rounds for --polys, 0 to 100 (8)\n"
 "  --size BYTES       best .lpc output that fits, instead of --points\n"
 "  --levels N         grid levels for density weighting (150)\n"
 "  --uniform F        fraction of points spread uniformly (0.08)\n"
@@ -2347,7 +2349,7 @@ int main(int argc, char** argv) {
         if (merge) t.run("merge", [&] { merge_flat_pairs(*sums, polys, p.merge); });   // colours them too
         // fit the merged quads
         if (merge && p.relax > 0) t.run("move", [&] { move_vertices(*sums, seeds, polys, 2); color_polygons(img, polys, ColorMode::Mean); });
-        else if (!fit) t.run("colour", [&] { color_polygons(img, polys, p.color); });
+        else if (!fit || p.color == ColorMode::Corner) t.run("colour", [&] { color_polygons(img, polys, p.color); });
         t.run("raster", [&] { out = Image(img.w, img.h, bg); rasterize(out, polys); });
     }
     if (p.hull) draw_polyline(out, seed_hull, QUAD, true);
@@ -3054,6 +3056,80 @@ static void test_scaled() {
     CHECK(sv.find('.', sv.find("<path")) == std::string::npos);
 }
 
+static void test_fit() {
+    auto scene = [](int w, int h) {
+        Image a(w, h);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            bool disc = (x - w / 3) * (x - w / 3) + (y - h / 2) * (y - h / 2) < h * h / 9;
+            a.at(x, y) = disc ? Rgb{230, uint8_t(150 + x % 40), 20} : 3 * x + 2 * y < 2 * w ? Rgb{20, 40, uint8_t(120 + y % 100)} : Rgb{60, 170, uint8_t(x * 7 % 90)};
+        }
+        return a;
+    };
+    for (auto [w, h] : {std::pair{2, 2}, {2, 3}, {3, 2}, {5, 5}, {2, 300}, {300, 2}, {31, 17}, {200, 150}})
+        for (int n : {1, 2, 3, 20, 150, 100000}) {
+            if (w == 200 && n > 1000) continue;
+            Image a = scene(w, h);
+            vector<Pt> s, s1;
+            auto ps = fit_mesh(a, n, 2, s);
+            CHECK(!ps.empty() && (int)ps.size() <= n);
+            if (w == 200 && n >= 20) CHECK((int)ps.size() == n);
+            int64_t area = 0;
+            vector<int> own(a.size(), 0);
+            std::unordered_map<uint64_t, int> edges;
+            bool ok = true;
+            for (auto& q : ps) {
+                area += signed_area2(q.v, q.n);
+                walk(edges_of(q, w, h), w, 0, h, [&](size_t k) { own[k]++; });
+                for (int k = 0; k < q.n; k++) {
+                    ok &= s[q.s[k]] == q.v[k] && cross(q.v[k], q.v[(k + 1) % q.n], q.v[(k + 2) % q.n]) > 0;
+                    ok &= ++edges[(uint64_t)q.s[k] << 32 | q.s[(k + 1) % q.n]] == 1;
+                }
+            }
+            // every inner edge has two sides
+            for (auto& [k, c] : edges) {
+                Pt u = s[k >> 32], v = s[(uint32_t)k];
+                bool side = (u.x == v.x && (u.x == 0 || u.x == w - 1)) || (u.y == v.y && (u.y == 0 || u.y == h - 1));
+                ok &= side || edges.count(k << 32 | k >> 32);
+            }
+            CHECK(ok && area == 2ll * (w - 1) * (h - 1));
+            CHECK(std::all_of(own.begin(), own.end(), [](int c) { return c == 1; }));
+            auto mean = ps;
+            color_polygons(a, mean, ColorMode::Mean);
+            for (size_t i = 0; i < ps.size(); i++) ok &= std::abs(ps[i].color.r - mean[i].color.r) <= 1 && std::abs(ps[i].color.b - mean[i].color.b) <= 1;
+            CHECK(ok);
+            for (int threads : {1, 3}) {
+                pool_init(threads);
+                auto one = fit_mesh(a, n, 2, s1);
+                bool same = one.size() == ps.size() && s1 == s;
+                for (size_t i = 0; same && i < ps.size(); i++) same = one[i].n == ps[i].n && one[i].color == ps[i].color && !memcmp(one[i].s, ps[i].s, sizeof one[i].s);
+                CHECK(same);
+            }
+            pool_init(0);
+        }
+    vector<Pt> s;
+    CHECK(fit_mesh(Image(1, 9), 5, 2, s).empty());
+    CHECK(fit_mesh(Image(50, 40, {9, 9, 9}), 500, 2, s).size() == 1);
+
+    // less error than the default passes with no more polygons
+    int w = 200, h = 150;
+    Image a = scene(w, h);
+    Params p; p.points = 60;
+    auto sd = sample_points(vector<uint8_t>(a.size(), 255), w, h, p);
+    refine_seeds(a, sd, 120);
+    add_side_seeds(sd, w, h);
+    vector<uint32_t> owner;
+    voronoi_grid(w, h, sd, build_seed_grid(w, h, sd), owner);
+    auto ps = extract_polygons(owner, w, h, sd);
+    flip_edges(a, sd, ps);
+    relax_vertices(a, sd, ps, 4);
+    flip_edges(a, sd, ps);
+    merge_flat_pairs(a, ps, 1);
+    Image x(w, h), y(w, h);
+    rasterize(x, ps);
+    rasterize(y, fit_mesh(a, (int)ps.size(), 4, s));
+    CHECK(psnr(a, y) > psnr(a, x) + 0.5);
+}
+
 static void test_lpc() {
     auto noise = [](int w, int h, int cells) {
         Image a(w, h);
@@ -3152,6 +3228,7 @@ int main() {
     test_raster();
     test_png();
     test_scaled();
+    test_fit();
     test_lpc();
     test_gpu();
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
