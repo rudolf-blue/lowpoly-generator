@@ -538,25 +538,31 @@ struct Fit {
         }
     }
     bool live(uint32_t v) const { return v >= 4 && m.at[v] >= 0; }
+    double loss(uint32_t v) {
+        double was = m.total;
+        m.begin();
+        m.remove(v);
+        m.settle();
+        double d = m.total - was;
+        m.rollback(was);
+        return d;
+    }
     // drop the points that matter least
     void prune(size_t n) {
         if (count <= n) return;
-        vector<std::pair<double, uint32_t>> loss;
-        for (uint32_t v = 4; v < m.p.size(); v++) if (live(v)) {
-            double was = m.total;
-            m.begin();
+        std::priority_queue<std::pair<double, uint32_t>> least;
+        for (uint32_t v = 4; v < m.p.size(); v++) if (live(v)) least.push({-loss(v), v});
+        while (count > n) {
+            uint32_t v = least.top().second;
+            least.pop();
+            double now = -loss(v);
+            if (!least.empty() && now < least.top().first) { least.push({now, v}); continue; }
             m.remove(v);
+            m.at[v] = -1;
             m.settle();
-            loss.push_back({m.total - was, v});
-            m.rollback(was);
+            gone.push_back(v);
+            count--;
         }
-        std::sort(loss.begin(), loss.end());
-        for (size_t i = 0; i < loss.size() && count > n; i++, count--) {
-            m.remove(loss[i].second);
-            m.at[loss[i].second] = -1;
-            gone.push_back(loss[i].second);
-        }
-        m.settle();
     }
     // move points by one or far cells while the error falls
     void relax(int far) {
@@ -589,8 +595,8 @@ struct Fit {
         grow(n);
         int rounds = n > 100000 ? 0 : std::clamp(40000 / (int)std::max<size_t>(n, 1), 1, 8);
         for (int k = 0; k < rounds; k++) {
-            relax(n > 20000 ? 0 : 8 - k);
-            prune(n - (size_t)(n * 0.3 * (rounds - k) / rounds));
+            relax(n > 20000 ? 0 : 12 - k);
+            prune(n - (size_t)(n * 0.2 * (rounds - k) / rounds));
             grow(n);
         }
         if (rounds) relax(0);
@@ -672,13 +678,13 @@ vector<uint8_t> encode_lpc_size(const Image& img, const Params&, size_t max_byte
     }
     Fit f(img, grid_for(img, n));
     f.tune(n);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         size_t size = write_lpc(f, f.step()).bytes.size();
-        if (size <= max_bytes && size * 50 >= max_bytes * 49) break;
+        if (size <= max_bytes && size * 100 >= max_bytes * 99) break;
         n = rescale(f, size);
         f.prune(n);
         f.grow(n);
-        if (n < 20000) f.relax(0);
+        if (n < 20000 && i < 2) f.relax(0);
     }
     for (;;) {
         int mid = f.step(), end = f.count ? std::min(mid + 6, MAX_STEP) : MAX_STEP, q = mid;
