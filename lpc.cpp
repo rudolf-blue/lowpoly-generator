@@ -391,26 +391,29 @@ double price(const Bit& c, int b) { return -std::log2((b ? 32768 - c.p : c.p) / 
 
 // start states averaged over a few photos in 256ths
 const uint8_t PRIOR_POINTS[] = {
-    128, 253, 235, 120, 133, 251, 202, 128, 189, 238, 128, 128, 248, 128, 128, 128, 128, 252, 229, 111, 130, 248, 170, 128, 176, 238, 128, 128, 235,
-    128, 128, 128, 128, 243, 217, 145, 124, 239, 192, 128, 166, 233, 128, 128, 205, 128, 128, 128, 128, 226, 190, 49, 119, 222, 93, 128, 159, 184,
-    128, 128, 181, 128, 128, 128, 128, 206, 157, 49, 111, 196, 86, 128, 147, 160, 128, 128, 166, 128, 128, 128, 128, 180, 148, 71, 107, 174, 101, 128,
-    133, 152, 128, 128, 151, 128, 128, 128, 105, 127, 130, 126, 128, 128, 176, 192, 206, 211, 212, 198, 207, 226, 233, 239, 241, 244,
+    128, 253, 216, 120, 132, 251, 184, 128, 187, 235, 128, 128, 248, 128, 128, 128, 128, 252, 211, 116, 128, 248, 159, 128, 175, 236, 128, 128, 234,
+    128, 128, 128, 128, 243, 205, 138, 128, 238, 181, 128, 165, 229, 128, 128, 203, 128, 128, 128, 128, 226, 182, 62, 116, 219, 95, 128, 160, 182,
+    128, 128, 178, 128, 128, 128, 128, 206, 155, 58, 113, 195, 90, 128, 148, 156, 128, 128, 166, 128, 128, 128, 128, 180, 148, 73, 107, 174, 104, 128,
+    136, 151, 128, 128, 149, 128, 128, 128, 114, 135, 139, 135, 125, 128, 175, 190, 201, 202, 196, 181, 195, 216, 229, 234, 238, 239,
 };
 const uint8_t PRIOR_COLOURS[] = {
-    155, 213, 60, 128, 128, 70, 128, 128, 101, 128, 128, 82, 128, 128, 59, 128, 128, 70, 103, 128, 232, 128, 208, 245, 128, 233, 236, 128, 218, 204,
-    128, 170, 141, 128, 119, 128, 132, 137, 241, 128, 234, 254, 128, 245, 253, 128, 240, 245, 128, 216, 184, 128, 167, 128, 143, 147, 120, 99, 128,
-    147, 141, 129, 141, 128, 144, 130, 137, 124, 108, 97, 98, 91, 98, 100, 107, 110, 112, 114, 121, 181, 178, 159, 140, 112, 99, 90, 90, 89, 92, 88,
-    99, 98, 99, 112, 115, 111, 108, 108, 106, 106, 102, 95, 98, 103, 98, 106, 102, 216, 174, 145, 130, 123, 127, 129, 119, 115, 120, 121, 124, 128,
-    116, 219, 166, 141, 134, 127, 119, 118, 119, 117, 116, 122, 118, 115, 116, 151, 132, 125, 128, 130, 131, 125, 132, 128, 128, 128, 128, 128, 128,
-    214, 156, 142, 130, 132, 125, 128, 124, 128, 128, 128, 128, 128, 128, 228, 167, 146, 135, 129, 116, 131, 121, 125, 128, 128, 128, 128, 128, 187,
-    144, 131, 126, 128, 122, 124, 116, 128, 128, 128, 128, 128, 128, 91, 109, 123, 129, 134, 139, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    124, 116, 140, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 139, 128, 128,
+    153, 212, 69, 128, 128, 69, 128, 128, 100, 128, 128, 81, 128, 128, 64, 128, 128, 74, 110, 128, 218, 128, 203, 243, 128, 232, 236, 128, 218, 194,
+    128, 166, 134, 128, 115, 128, 133, 135, 226, 128, 225, 253, 128, 245, 253, 128, 241, 235, 128, 214, 169, 128, 160, 128, 142, 140, 119, 108, 128,
+    143, 141, 131, 139, 128, 143, 128, 139, 122, 113, 103, 105, 101, 103, 108, 112, 113, 118, 114, 114, 180, 179, 159, 136, 115, 102, 98, 100, 99,
+    102, 104, 107, 104, 108, 112, 116, 110, 112, 109, 112, 107, 108, 101, 107, 106, 108, 107, 111, 212, 167, 146, 129, 129, 127, 130, 122, 120, 123,
+    115, 128, 116, 116, 213, 163, 140, 129, 124, 118, 121, 118, 123, 123, 120, 123, 111, 133, 152, 130, 129, 127, 126, 134, 133, 128, 128, 128, 128,
+    128, 128, 128, 206, 147, 137, 136, 124, 125, 140, 128, 128, 128, 128, 128, 128, 128, 220, 164, 141, 131, 130, 126, 131, 119, 132, 140, 128, 128,
+    128, 128, 179, 137, 130, 123, 127, 135, 128, 128, 128, 128, 128, 128, 128, 128, 100, 111, 121, 131, 133, 138, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 120, 134, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 139, 122, 128,
 };
 const uint8_t PRIOR_SLOPES[] = {
-    150, 245, 4, 133, 169, 146, 117, 149, 83, 128, 141, 84, 179, 207, 194, 134, 143, 159, 121, 119, 119, 128, 128, 86, 220, 128, 155, 159, 128, 145,
-    120, 128, 129, 118, 128, 106, 130, 129, 222, 219, 196, 175, 159, 142, 133, 128, 128, 128, 128, 128, 128, 128, 213, 203, 183, 166, 158, 135, 136,
-    134, 124, 140, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    157, 243, 220, 132, 168, 142, 122, 146, 87, 128, 135, 96, 253, 253, 172, 205, 194, 136, 142, 158, 124, 118, 120, 128, 124, 97, 221, 128, 153, 158,
+    128, 149, 119, 128, 133, 120, 128, 109, 125, 128, 128, 135, 128, 128, 135, 128, 128, 128, 128, 128, 132, 128, 183, 141, 128, 171, 131, 128, 177,
+    140, 128, 134, 134, 128, 133, 135, 219, 216, 188, 168, 140, 134, 158, 128, 128, 128, 128, 128, 128, 128, 215, 200, 175, 157, 145, 136, 137, 140,
+    128, 128, 128, 128, 128, 128, 218, 164, 149, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 208, 165, 143, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
 };
 template <class M, size_t N> void prime(M& m, const uint8_t (&from)[N]) {
     static_assert(sizeof(M) == N * sizeof(Bit), "one start per bit");
@@ -520,8 +523,9 @@ uint32_t base_step(int q) {
     return s[q & 7] << (q >> 3);
 }
 
+constexpr int CH[3] = {148, 362, 296};   // 256ths with even error in rgb
 struct ColourModel { Bit side[2], zero[3][6][3], sign[3][3], mag[3][3][14], exp[3][16], low[3]; };
-struct SlopeModel { Bit use[4][3], zero[2][4][3], sign[2], mag[2][14], exp[16], low; };
+struct SlopeModel { Bit use[4][3], tint[2], zero[4][4][3], sign[4], mag[4][14], exp[2][16], low[2]; };
 
 // the bits one signed number goes through
 struct Number { Bit *zero, *sign, *mag, *exp, *low; };
@@ -571,7 +575,6 @@ template <class C> bool code_colours(C& c, const Mesh& m, const vector<uint32_t>
     if (!old) prime(cm, PRIOR_COLOURS);
     struct Near { Ycc v; int w; };
     vector<vector<Near>> around(m.p.size());
-    static const int CH[3] = {148, 362, 296};   // 256ths with even error in rgb
     uint32_t base = base_step(quant);
     fill.assign(m.tri.size(), {});
     for (uint32_t i : order) {
@@ -675,56 +678,69 @@ template <class C> bool code_slopes(C& c, const Mesh& m, const vector<uint32_t>&
         int64_t pa = 2 * p[u][0] - p[v][0] - p[w][0], pb = p[v][0] - p[w][0], len = std::max(std::abs(pa) * 4 / sa, std::abs(pb) * 4 / sb);
         int big = len < 1 ? 0 : len < 3 ? 1 : len < 8 ? 2 : 3, left = 0;
         for (int32_t o : T.t) if (o >= 0 && fill[o].done) left = std::max(left, fill[o].c[0].c[0] || fill[o].c[1].c[0] ? 2 : 1);
-        auto corners = [&](int use, int a, int b, Ycc* o) {
-            int64_t A = use * pa + (int64_t)a * sa, B = use * pb + (int64_t)b * sb;
+        // corner offsets of one channel
+        auto corners = [&](int j, int use, int a, int b, int* o) {
+            int64_t A = a * (int64_t)sa * CH[j] / CH[0], B = b * (int64_t)sb * CH[j] / CH[0];
+            if (use) { A += 2 * p[u][j] - p[v][j] - p[w][j]; B += p[v][j] - p[w][j]; }
             auto lim = [](int64_t x) { return (int)std::clamp<int64_t>(x, -8160, 8160); };
             A = floor_div(A, 3); B = floor_div(B - A, 2);
-            o[u].c[0] = lim(A); o[v].c[0] = lim(B); o[w].c[0] = lim(-A - B);
-            for (int k = 0; k < 3; k++) for (int j = 1; j < 3; j++) o[k].c[j] = use ? lim(p[k][j]) : 0;
+            o[u] = lim(A); o[v] = lim(B); o[w] = lim(-A - B);
         };
-        auto num = [&](int k, int use, int a) { int z = k ? (a ? 2 : 0) : left; return Number{&sm.zero[k][use ? big : 0][z], &sm.sign[k], sm.mag[k], sm.exp, &sm.low}; };
-        int use = 0, a = 0, b = 0;
+        auto num = [&](int j, int k, int use, int a) {
+            int z = k ? (a ? 2 : 0) : j ? 0 : left, t = k + 2 * (j > 0);
+            return Number{&sm.zero[t][use ? big : 0][z], &sm.sign[t], sm.mag[t], sm.exp[j > 0], &sm.low[j > 0]};
+        };
+        int use = 0, tint = 0, r[3][2] = {};
         if (want) {
             Sums s = want->of(m.poly(i));
             // a bit more contrast than the plain fit
             for (int j = 0; j < 3; j++) { s.cx[j] += 0.1 * (s.cx[j] - s.x * s.c[j] / s.w); s.cy[j] += 0.1 * (s.cy[j] - s.y * s.c[j] / s.w); }
             Pt q[3] = {m.p[T.v[0]], m.p[T.v[1]], m.p[T.v[2]]};
             double area = (double)cross(q[0], q[1], q[2]), bestj = 1e300;
-            auto error = [&](int use, int a, int b) {
-                Ycc o[3];
-                corners(use, a, b, o);
-                double e = 0;
-                for (int j = 0; j < 3; j++) {
-                    double gx = 0, gy = 0, z = f.base.c[j] / 16.0;
-                    for (int k = 0; k < 3; k++) {
-                        Pt g = q[(k + 1) % 3], h = q[(k + 2) % 3];
-                        double r = o[k].c[j] / 16.0 / area;
-                        gx += r * (g.y - h.y); gy += r * (h.x - g.x); z += r * ((double)g.x * h.y - (double)g.y * h.x);
-                    }
-                    e += want->wt[j] * s.err(j, z, gx, gy);
+            auto error = [&](int j, int use, int a, int b) {
+                int o[3];
+                corners(j, use, a, b, o);
+                double gx = 0, gy = 0, z = f.base.c[j] / 16.0;
+                for (int k = 0; k < 3; k++) {
+                    Pt g = q[(k + 1) % 3], h = q[(k + 2) % 3];
+                    double t = o[k] / 16.0 / area;
+                    gx += t * (g.y - h.y); gy += t * (h.x - g.x); z += t * ((double)g.x * h.y - (double)g.y * h.x);
                 }
-                return e;
+                return want->wt[j] * s.err(j, z, gx, gy);
             };
-            for (int t = 0; t < 2; t++) {
-                // minimum of the quadratic through six samples
-                double e0 = error(t, 0, 0), ap = error(t, 16, 0), am = error(t, -16, 0), bp = error(t, 0, 16), bm = error(t, 0, -16), ab = error(t, 16, 16);
+            // cheapest pair for one channel from the minimum of the quadratic through six samples
+            auto search = [&](int j, int t, int* out) {
+                double e0 = error(j, t, 0, 0), ap = error(j, t, 16, 0), am = error(j, t, -16, 0), bp = error(j, t, 0, 16), bm = error(j, t, 0, -16), ab = error(j, t, 16, 16);
                 double haa = (ap + am - 2 * e0) / 256 + 1e-9, hbb = (bp + bm - 2 * e0) / 256 + 1e-9, ga = (ap - am) / 32, gb = (bp - bm) / 32;
-                double hab = (ab - e0 - 16 * ga - 16 * gb - 128 * haa - 128 * hbb) / 256, det = haa * hbb - hab * hab;
+                double hab = (ab - e0 - 16 * ga - 16 * gb - 128 * haa - 128 * hbb) / 256, det = haa * hbb - hab * hab, low = 1e300;
                 int a0 = 0, b0 = 0;
                 if (det > 1e-12 * haa * hbb) {
                     a0 = (int)std::lround(std::clamp((gb * hab - ga * hbb) / det, -400., 400.));
                     b0 = (int)std::lround(std::clamp((ga * hab - gb * haa) / det, -400., 400.));
                 }
                 for (int x : {a0, less(a0), 0}) for (int y : {b0, less(b0), 0}) {
-                    double J = error(t, x, y) + lam * (price(sm.use[big][left], t) + cost_number(num(0, t, 0), x) + cost_number(num(1, t, x), y));
-                    if (J < bestj) { bestj = J; use = t; a = x; b = y; }
+                    double J = error(j, t, x, y) + lam * (cost_number(num(j, 0, t, 0), x) + cost_number(num(j, 1, t, x), y));
+                    if (J < low) { low = J; out[0] = x; out[1] = y; }
                 }
+                return low;
+            };
+            for (int t = 0; t < 2; t++) {
+                int z[3][2];
+                double J = lam * price(sm.use[big][left], t) + search(0, t, z[0]);
+                double plain = error(1, t, 0, 0) + error(2, t, 0, 0) + lam * price(sm.tint[t], 0), more = search(1, t, z[1]) + search(2, t, z[2]) + lam * price(sm.tint[t], 1);
+                J += std::min(plain, more);
+                if (J < bestj) { bestj = J; use = t; tint = more < plain; memcpy(r, z, sizeof r); }
             }
         }
         use = c.bit(sm.use[big][left], use);
-        a = code_number(c, num(0, use, 0), a);
-        b = code_number(c, num(1, use, a), b);
-        corners(use, a, b, f.c);
+        tint = c.bit(sm.tint[use], tint);
+        for (int j = 0; j < 3; j++) {
+            if (j && !tint) r[j][0] = r[j][1] = 0;
+            else for (int k = 0; k < 2; k++) r[j][k] = code_number(c, num(j, k, use, r[j][0]), r[j][k]);
+            int o[3];
+            corners(j, use, r[j][0], r[j][1], o);
+            for (int k = 0; k < 3; k++) f.c[k].c[j] = o[k];
+        }
         f.done = true;
         if constexpr (std::is_same<C, Decoder>::value) if (c.bad()) return false;
     }
@@ -909,8 +925,9 @@ struct Fit {
         m.total = 0;
         for (uint32_t i = 0; i < m.tri.size(); i++) m.total += m.cost[i] = m.alive(i) ? rs.cost(m.poly(i)) : 0;
     }
-    // move points while the error and the bits fall
-    void relax(bool far) {
+    // move points on the finest cells and on one more level or all of them while the error and the bits fall
+    enum { ALL = -1 };
+    void relax(int level) {
         static const int D[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
         reprice();
         for (uint32_t v = 4; v < m.p.size(); v++) {
@@ -940,7 +957,7 @@ struct Fit {
             for (int l = gr.top(); l >= 0; l--) {
                 Pt c = gr.snap(from, l);
                 attempt(c);
-                if (far || !l) around(c, l);
+                if (!l || l == level || level == ALL) around(c, l);
             }
             if (best == from) continue;
             around(Pt(best), gr.level(best));
@@ -950,12 +967,13 @@ struct Fit {
     void tune(size_t n, int effort) {
         grow(n);
         int rounds = (int)std::clamp<size_t>((size_t)effort * 5000 / std::max<size_t>(n, 1), 1, std::max(effort, 1));
+        bool wide = effort > 8 || n < 500;
         for (int k = 0; k < rounds; k++) {
-            relax(n <= 20000);
+            relax(n > 20000 ? 0 : wide ? ALL : k % (gr.top() + 1));
             prune(n - (size_t)(n * rs.tune.prune * (rounds - k) / rounds));
             grow(n);
         }
-        relax(false);
+        relax(0);
     }
     vector<Pt> cells() const {
         vector<Pt> c;
@@ -1063,7 +1081,7 @@ vector<uint8_t> encode_lpc_size(const Image& img, const Params& p, size_t max_by
         n = rescale(f, size);
         f.prune(n);
         f.grow(n);
-        if (n < 20000 && i < 2) f.relax(false);
+        if (n < 20000 && i < 2) f.relax(0);
     }
     for (;;) {
         int mid = f.step(), end = f.count ? std::min(mid + 6, MAX_STEP) : MAX_STEP, q = mid;

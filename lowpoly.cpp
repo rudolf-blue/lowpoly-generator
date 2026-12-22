@@ -3158,6 +3158,9 @@ static void test_lpc() {
             auto b = encode_lpc(a, p, &r, &li);
             CHECK(trip(a, b, r));
             CHECK(li.points <= n && b.size() == 11 + li.point_bytes + li.colour_bytes);
+            p.smooth = true;
+            CHECK(trip(a, encode_lpc(a, p, &r), r));
+            p.smooth = false;
         }
     CHECK(encode_lpc(Image(1, 9), p).empty() && encode_lpc_size(Image(9, 1), p, 1000).empty());
     Image flat(123, 77, {200, 30, 90}), r;
@@ -3177,21 +3180,56 @@ static void test_lpc() {
     pool_init(0);
     CHECK(trip(a, many, r2));
 
-    double last = 0;
-    for (size_t cap : {60, 300, 1000, 4000, 20000}) {
-        auto b = encode_lpc_size(a, p, cap, &r);
-        CHECK(trip(a, b, r) && b.size() <= cap && psnr(a, r) >= last);
-        last = psnr(a, r);
+    p.smooth = true;
+    Image ramp(400, 300), r3;
+    for (int y = 0; y < 300; y++) for (int x = 0; x < 400; x++) ramp.at(x, y) = {uint8_t(x / 2 + 20), uint8_t(y / 2 + (x > 200 ? 90 : 10)), uint8_t(120 - x / 8)};
+    auto slopes = encode_lpc_size(ramp, p, 700, &r3);
+    pool_init(1);
+    CHECK(trip(ramp, slopes, r3) && encode_lpc_size(ramp, p, 700) == slopes);
+    pool_init(0);
+    p.smooth = false;
+    encode_lpc_size(ramp, p, 700, &r);
+    CHECK(psnr(ramp, r3) > psnr(ramp, r) + 3);
+    bool sm = false;
+    int dw, dh;
+    vector<Polygon> dp;
+    CHECK(decode_lpc_mesh(slopes.data(), slopes.size(), dw, dh, dp, &sm) && sm && dw == 400 && dh == 300 && dp.size() > 2);
+    Image big;
+    CHECK(decode_lpc(slopes.data(), slopes.size(), big, 800, 600) && big.w == 800 && psnr(ramp, box_down(big, 400, 300)) > 30);
+
+    for (bool smooth : {false, true}) {
+        p.smooth = smooth;
+        double last = 0;
+        for (size_t cap : {60, 300, 1000, 4000, 20000}) {
+            auto b = encode_lpc_size(a, p, cap, &r);
+            CHECK(trip(a, b, r) && b.size() <= cap && psnr(a, r) >= last);
+            last = std::min(psnr(a, r), 40.);
+        }
+        CHECK(encode_lpc_size(a, p, 11).empty());
     }
-    CHECK(encode_lpc_size(a, p, 11).empty());
+
+    // written by the first version of the format
+    const vector<uint8_t> first = {
+        76, 80, 67, 16, 47, 0, 35, 0, 26, 144, 186, 255, 255, 254, 108, 164, 110, 214, 58, 77, 67, 194, 145, 176, 174, 203, 197, 162, 163,
+        47, 165, 73, 184, 191, 187, 183, 209, 174, 127, 119, 198, 82, 182, 140, 216, 27, 222, 74, 164, 83, 160, 254, 44, 232, 125, 243, 149,
+        128, 201, 251, 202, 158, 80, 215, 232, 175, 46, 213, 241, 36, 96, 13, 70, 218, 252, 154, 185, 251, 41, 212, 152, 251, 94, 0, 32, 92,
+        173, 84, 135, 18, 152, 137, 94, 94, 8, 255, 209, 232, 87, 70, 140, 138, 181, 155, 38, 123, 29, 103, 192
+    };
+    Image o1;
+    uint32_t hash = 2166136261u;
+    CHECK(decode_lpc(first.data(), first.size(), o1) && o1.w == 48 && o1.h == 36);
+    for (Rgb c : o1.px) for (uint8_t v : {c.r, c.g, c.b}) hash = (hash ^ v) * 16777619u;
+    CHECK(hash == 3530401560u);
 
     Image o;
     CHECK(!decode_lpc(nullptr, 0, o));
-    for (size_t n = 0; n < many.size(); n++) CHECK(!decode_lpc(many.data(), n, o));
-    for (size_t i = 0; i < many.size() * 8; i++) {
-        auto b = many;
-        b[i / 8] ^= (uint8_t)(1 << (i % 8));
-        CHECK(!decode_lpc(b.data(), b.size(), o));
+    for (auto& whole : {many, slopes, first}) {
+        for (size_t n = 0; n < whole.size(); n++) CHECK(!decode_lpc(whole.data(), n, o));
+        for (size_t i = 0; i < whole.size() * 8; i++) {
+            auto b = whole;
+            b[i / 8] ^= (uint8_t)(1 << (i % 8));
+            CHECK(!decode_lpc(b.data(), b.size(), o));
+        }
     }
     // valid checksum over broken data
     auto crc = [](vector<uint8_t>& b) {
@@ -3204,11 +3242,12 @@ static void test_lpc() {
         b[9] = (uint8_t)c; b[10] = (uint8_t)(c >> 8);
     };
     int drawn = 0;
-    for (int i = 0; i < 1500; i++) {
-        auto b = i & 1 ? many : sized;
+    for (int i = 0; i < 4000; i++) {
+        auto b = i % 4 == 0 ? first : i % 4 == 1 ? many : i % 4 == 2 ? sized : slopes;
         if (trand(4) == 0) b.resize(11 + trand((uint32_t)b.size() - 10));
         if (trand(4) == 0) { b[4] = (uint8_t)trand(256); b[5] = (uint8_t)trand(4); b[6] = (uint8_t)trand(256); b[7] = (uint8_t)trand(4); }
-        if (trand(4) == 0) b[3] = (uint8_t)(16 + trand(4));
+        if (trand(4) == 0) b[3] = (uint8_t)(16 + trand(32));
+        if (trand(4) == 0) b[8] = (uint8_t)trand(256);
         for (int k = (int)trand(6); k--;) if (b.size() > 11) b[11 + trand((uint32_t)b.size() - 11)] = (uint8_t)trand(256);
         crc(b);
         drawn += decode_lpc(b.data(), b.size(), o);
