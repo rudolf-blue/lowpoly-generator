@@ -1229,22 +1229,23 @@ template <int N> struct Rated {
     Rated(const Field& rs, const Grid& gr) : rs(rs), gr(gr), w(gr.w), h(gr.h) {}
     void add(Sum& r, int y, int c) const {
         const double* a = &rs.pre[(((size_t)w + 1) * y + c) * rs.k];
-        if (N == 5) { for (int k = 0; k < 5; k++) r.s[k] += a[k]; return; }
-        for (int k = 0; k < 10; k++) r.s[k] += a[k];
-        r.s[N - 6] += a[0] * y; r.s[N - 5] += a[5] * y; r.s[N - 4] += a[0] * y * y;
-        for (int k = 0; k < 3; k++) r.s[N - 3 + k] += a[1 + k] * y;
+        for (int k = 0; k < std::min(N, 10); k++) r.s[k] += a[k];
+        if constexpr (N > 5) {
+            r.s[10] += a[0] * y; r.s[11] += a[5] * y; r.s[12] += a[0] * y * y;
+            for (int k = 0; k < 3; k++) r.s[13 + k] += a[1 + k] * y;
+        }
     }
     Sums plane(const Sum& a) const {
         Sums r;
-        r.w = a.s[0]; r.e = a.s[4]; r.x = a.s[N - 11]; r.xx = a.s[N - 10]; r.y = a.s[N - 6]; r.xy = a.s[N - 5]; r.yy = a.s[N - 4];
-        for (int j = 0; j < 3; j++) { r.c[j] = a.s[1 + j]; r.cx[j] = a.s[N - 9 + j]; r.cy[j] = a.s[N - 3 + j]; }
+        r.w = a.s[0]; r.e = a.s[4]; r.x = a.s[5]; r.xx = a.s[6]; r.y = a.s[10]; r.xy = a.s[11]; r.yy = a.s[12];
+        for (int j = 0; j < 3; j++) { r.c[j] = a.s[1 + j]; r.cx[j] = a.s[7 + j]; r.cy[j] = a.s[13 + j]; }
         return r;
     }
     double error(const Sum& a) const {
         if (a.s[0] < 1e-6) return 0;
         double e = a.s[4];
         for (int j = 0; j < 3; j++) e -= rs.wt[j] * a.s[1 + j] * a.s[1 + j] / a.s[0];
-        if (N > 5) {
+        if constexpr (N > 5) {
             Sums r = plane(a);
             double gain = -6 * lam, gx, gy;
             for (int j = 0; j < 3; j++) gain += rs.wt[j] * r.slope(j, gx, gy);
@@ -1256,7 +1257,7 @@ template <int N> struct Rated {
         double d = std::max(a.s[0], 1e-6);
         double m[3][3] = {};
         Sums r;
-        if (N > 5) r = plane(a);
+        if constexpr (N > 5) r = plane(a);
         for (int j = 0; j < 3; j++) {
             if (N > 5) r.slope(j, m[j][1], m[j][2]);
             m[j][0] = (a.s[1 + j] - m[j][1] * r.x - m[j][2] * r.y) / d;
@@ -1286,7 +1287,7 @@ template <int N> struct Quilt {
     // prices from the error a polygon should be worth
     void reprice(double worth) {
         on.bit = (N > 5 ? 0.02 : 0.029) * worth;
-        double n[4] = {1, 1, 1, 1}, rest = 4, b = std::log2(M_E * rs.mask.size() / (points().size() + 4)) - 2 * std::log2(gr.g << gr.top());
+        double n[4] = {1, 1, 1, 1}, rest = 4, b = std::log2(std::exp(1.) * rs.mask.size() / (points().size() + 4)) - 2 * std::log2(gr.g << gr.top());
         for (Pt a : points()) { n[gr.level(a)]++; rest++; }
         for (int l = gr.top(); l > 0; l--) { on.bits[l] = b - std::log2(n[l] / rest); b += 2 - std::log2(1 - n[l] / rest); rest -= n[l]; }
         on.bits[0] = b;
@@ -1346,9 +1347,10 @@ vector<uint8_t> finish(const Image& img, const Field& rs, const Grid& gr, int qu
     if (recon) *recon = std::move(best);
     return std::move(c.bytes);
 }
+
 // slow fit with flips and quads
 template <int N> vector<uint8_t> quilt(const Image& img, size_t max_bytes, int rounds, Image* recon, LpcInfo* info) {
-    int n = (int)(max_bytes * 8 / (N > 5 ? 26 : 19));
+    int n = (int)std::min(max_bytes * 8 / (N > 5 ? 26 : 19), img.size());
     Quilt<N> f(img, grid_for(img, (size_t)(N > 5 ? n : n / 2)));
     f.run(n, rounds);
     Coded c;
@@ -1360,7 +1362,14 @@ template <int N> vector<uint8_t> quilt(const Image& img, size_t max_bytes, int r
         f.resize(n);
     }
     while (q < MAX_STEP && c.bytes.size() > max_bytes) c = f.write(++q);
-    return c.bytes.size() > max_bytes ? vector<uint8_t>() : finish(img, f.rs, f.gr, q, c, recon, info);
+    if (c.bytes.size() > max_bytes) return {};
+    while (q > 0) {
+        Coded finer = f.write(q - 1);
+        if (finer.bytes.size() > max_bytes) break;
+        c = std::move(finer);
+        q--;
+    }
+    return finish(img, f.rs, f.gr, q, c, recon, info);
 }
 }
 
