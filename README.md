@@ -42,8 +42,8 @@ cmake -B build && cmake --build build --config Release   # Visual Studio, or any
 ./lowpoly photo.jpg --scale 3 --aa 3 -o print.png    # 3x size, antialiased
 ./lowpoly photo.jpg --stages out                     # also the stage images
 ./lowpoly photo.jpg --size 8000 -o out.lpc           # smallest files, see section 5
-./lowpoly photo.jpg --size 8000 --effort 16 -o out.lpc            # slower, looks better
-./lowpoly photo.jpg --size 8000 --effort 16 --fill smooth -o out.lpc   # colour slopes
+./lowpoly photo.jpg --size 8000 --effort 16 -o out.lpc   # slower, keeps more detail
+./lowpoly photo.jpg --size 8000 --fill smooth -o out.lpc # colour slopes in the polygons
 ./lowpoly out.lpc -o out.png                         # and back
 ```
 
@@ -362,8 +362,9 @@ Encode and decode time for a 1000x750 photo on one thread of a busy M5 Pro:
 |---|---|---|---|---|---|---|---|
 | 0.01 | 0.11 s, 5 ms | 0.21 s, 5 ms | 0.32 s, 9 ms | 2.1 s, 5 ms | 2.1 s, 9 ms | 6.2 s, 5 ms | 6.4 s, 9 ms |
 | 0.05 | 0.34 s, 6 ms | 0.63 s, 7 ms | 0.69 s, 11 ms | 6.6 s, 7 ms | 5.5 s, 12 ms | 21 s, 7 ms | 17 s, 12 ms |
-| 0.1 | 0.63 s, 8 ms | 1.0 s, 8 ms | 1.0 s, 14 ms | 14 s, 9 ms | 9.6 s, 15 ms | | |
-| 0.4 | 1.1 s, 18 ms | 1.3 s, 20 ms | 2.0 s, 30 ms | 35 s, 22 ms | 27 s, 34 ms | | |
+| 0.1 | 0.63 s, 8 ms | 1.0 s, 8 ms | 1.0 s, 15 ms | 14 s, 9 ms | 9.6 s, 15 ms | 37 s, 11 ms | 33 s, 16 ms |
+| 0.2 | 0.79 s, 13 ms | 1.1 s, 13 ms | 1.8 s, 21 ms | 23 s, 15 ms | 19 s, 23 ms | 67 s, 15 ms | 55 s, 21 ms |
+| 0.4 | 0.97 s, 17 ms | 1.1 s, 19 ms | 1.9 s, 28 ms | 36 s, 29 ms | 29 s, 35 ms | 132 s, 23 ms | 98 s, 46 ms |
 
 Running JPEG on the polygon bytes themselves does not work. With the first
 version on kodim08 at 3000 points, quality 75 cuts the 18 KB of colours to
@@ -374,9 +375,9 @@ The constants and the starting probabilities come from 12 other Kodak images.
 The example photos were JPEGs to begin with. The encoder uses floating point, so
 two machines can write slightly different files.
 
-`scripts/gain.py` makes the tables above for any images. It builds the first version
-from git to compare with, and it also prints every photo. `scripts/jpeg.py` is only
-the JPEG part. Both need numpy, scipy and pillow.
+`scripts/gain.py` makes the tables above for any images and takes `--effort`.
+It builds the first version from git to compare with and also prints every
+photo. `scripts/jpeg.py` is only the JPEG part. Both need numpy, scipy and pillow.
 
 `scripts/lpc.py` compares against full size JPEG and WebP for any images, so its
 JPEG numbers are worse than the ones above. It needs numpy, scipy, pillow, cjpeg
