@@ -17,6 +17,8 @@ Linux and Windows.
 ```
 lowpoly.h     types, stage signatures, the Gpu interface
 lowpoly.cpp   cpu pipeline, cli, png writer, stage dumps, bench, tests
+lpc.cpp       the .lpc format, encoder and decoder
+raster.h      polygon fill shared by the two
 metal.mm      Metal kernels (compiled at startup) and ImageIO decode/encode
 cuda.cu       the same kernels for CUDA
 ```
@@ -36,11 +38,13 @@ cmake -B build && cmake --build build --config Release   # Visual Studio, or any
 ./lowpoly photo.heic -o out.png -o out.svg           # raster and vector
 ./lowpoly photo.jpg --scale 3 --aa 3 -o print.png    # 3x size, antialiased
 ./lowpoly photo.jpg --stages out                     # also the stage images
+./lowpoly photo.jpg --size 8000 -o out.lpc           # smallest files, see section 5
+./lowpoly out.lpc -o out.png                         # and back
 ```
 
 Input is anything stb_image reads, and on macOS anything ImageIO reads (heic,
 webp, tiff, avif). Phone photos are turned upright. Output is png, jpg, bmp,
-tga, ppm or svg, plus heic and tiff on macOS. Paths can be any Unicode.
+tga, ppm, svg or lpc, plus heic and tiff on macOS. Paths can be any Unicode.
 
 ## 2. How it works
 
@@ -87,11 +91,12 @@ pixel belongs to exactly one polygon.
 
 ```
 lowpoly <input> [options]
-  -o FILE            output, repeatable. png jpg bmp tga ppm svg, heic tiff on macos
+  -o FILE            output, repeatable. png jpg bmp tga ppm svg lpc, heic tiff on macos
                      (default <input>-lowpoly.png)
   --scale F          output size multiplier, 0.01 to 100 (1)
   --aa N             supersample N x N then average down, 1 to 8 (1)
   --points N         interior sample points (10000)
+  --size BYTES       best .lpc output that fits, instead of --points
   --levels N         grid levels for density weighting (150)
   --uniform F        fraction of points spread uniformly (0.08)
   --refine F         fraction of points placed by error refinement (0.95)
@@ -157,3 +162,64 @@ Source on the left, output on the right. All stage images are in
 | ![](docs/img/monarch/raw.png) | ![](docs/img/monarch/final.png) |
 | `moto-butterfly.jpg` (Unsplash, Motorola Edge 50 Fusion sample) | |
 | ![](docs/img/moto-butterfly/raw.png) | ![](docs/img/moto-butterfly/final.png) |
+
+## 5. As a compressor
+
+An experiment: how small can the mesh get as a file, and does it beat JPEG?
+
+A `.lpc` file holds the points and one colour per triangle. The mesh is the
+Delaunay triangulation of the points, so the decoder rebuilds it and no
+indices are stored. Points are a quadtree of occupied cells. Colours are
+predicted from the neighbours already drawn, quantised more finely on big
+triangles, and both go through an adaptive range coder. The decoder uses only
+integers.
+
+The encoder has its own mesh fitting and reads only `--points` or `--size`.
+Flips and quads are left out. Sending flips saved about 2%.
+
+Bytes for the same picture, Kodak image 4 at 3000 points:
+
+| polygon list | shared vertices | points only | Huffman | range coder |
+|---|---|---|---|---|
+| 89,790 | 52,030 | 25,083 | 8,225 | 7,426 |
+
+About 40% of the file is points and 60% is colours.
+
+Against `cjpeg -optimize -progressive` (4:2:0) and WebP, at about 0.1 bits per
+pixel. The JPEG and WebP columns are the bytes they need for the same score. A
+dash means their lowest quality already scores higher. The last two columns
+are the bits per pixel where JPEG catches up.
+
+| image | .lpc | vs raw | PSNR | SSIM | JPEG, PSNR | JPEG, SSIM | WebP, PSNR | even at, PSNR | even at, SSIM |
+|---|---|---|---|---|---|---|---|---|---|
+| kodim04 | 4,888 | 241x | 28.7 | 0.728 | 12,565 | 8,412 | 6,304 | 1.13 | 0.29 |
+| kodim05 | 4,807 | 245x | 21.8 | 0.539 | 13,561 | 8,979 | - | 1.61 | 0.56 |
+| kodim08 | 4,902 | 241x | 20.3 | 0.538 | 11,239 | 8,073 | - | 0.94 | 0.38 |
+| kodim15 | 4,911 | 240x | 29.4 | 0.784 | 14,195 | 9,719 | 6,342 | over 1.9 | 0.35 |
+| kodim19 | 4,806 | 245x | 25.6 | 0.684 | 9,496 | 7,814 | - | 0.71 | 0.24 |
+| kodim24 | 4,815 | 245x | 23.4 | 0.618 | 11,146 | 8,108 | - | 1.93 | 0.33 |
+| canny-flower | 6,324 | 240x | 33.5 | 0.904 | 15,148 | 12,003 | 7,221 | 0.78 | 0.25 |
+| flower | 8,861 | 242x | 33.4 | 0.882 | 17,706 | 12,194 | 9,213 | 0.45 | 0.16 |
+| monarch | 15,812 | 240x | 29.7 | 0.847 | 29,487 | 25,775 | 17,035 | 0.34 | 0.21 |
+| moto-butterfly | 56,862 | 240x | 33.0 | 0.910 | 84,382 | 73,805 | 43,016 | 0.23 | 0.14 |
+
+So it beats JPEG for tiny files and loses for normal ones. By SSIM, which is
+closer to what the eye sees, JPEG is ahead from about 0.15 to 0.55 bits per
+pixel up, and photos on the web usually use more than that. WebP passes it
+earlier, at about 0.1 to 0.4 by PSNR.
+
+JPEG is bad at this size, and shrinking the photo first helps it a lot. A
+JPEG of a half, quarter or eighth size copy, scaled back up, still needs 1.3
+to 2.9 times the bytes at 0.1 bits per pixel by PSNR on nine of the ten. By
+SSIM it already wins on three of the four example photos.
+
+Running JPEG on the polygon bytes themselves does not work. On kodim08 at
+3000 points, quality 75 cuts the 18 KB of colours to 9.3 KB, where the range
+coder needs 3.2 KB. On the whole list it moves the corners by about 1000
+pixels.
+
+The codec's constants were tuned on six other Kodak images. The example photos
+were JPEGs to begin with.
+
+`scripts/lpc.py` prints these numbers for any images. It needs numpy, scipy,
+pillow, cjpeg and ImageMagick.
