@@ -40,7 +40,7 @@ enum class Backend { Auto, Cpu, Gpu };
 struct Params {
     std::string in, text, stages;
     std::vector<std::string> outs;
-    int points = 10000, levels = 150, threads = 0, aa = 1, relax = 2;
+    int points = 10000, levels = 150, threads = 0, aa = 1, relax = 2, size = 0;
     double uniform = 0.08, refine = 0.95, scale = 1, merge = 1;
     uint64_t seed = 24301;
     float canny_low = 5.f, canny_high = 25.f;
@@ -114,6 +114,17 @@ void rasterize_by_owner(const Image& src, const std::vector<uint32_t>& owner, co
 
 void draw_line(Image& img, int x0, int y0, int x1, int y1, Rgb c);
 void draw_polyline(Image& img, const std::vector<Pt>& pts, Rgb c, bool closed);
+
+struct LpcInfo { int points, polys, grid, quant; size_t point_bytes, colour_bytes; };
+// recon gets what the decoder will draw
+std::vector<uint8_t> encode_lpc(const Image& img, const Params& p, Image* recon = nullptr, LpcInfo* info = nullptr);
+// empty if nothing fits in max_bytes
+std::vector<uint8_t> encode_lpc_size(const Image& img, const Params& p, size_t max_bytes, Image* recon = nullptr, LpcInfo* info = nullptr);
+bool decode_lpc(const uint8_t* d, size_t n, Image& out);
+bool decode_lpc_mesh(const uint8_t* d, size_t n, int& w, int& h, std::vector<Polygon>& polys);
+double psnr(const Image& a, const Image& b);
+// smallest stb jpeg that reaches min_psnr or 0
+size_t jpeg_size(const Image& img, double min_psnr, int* quality = nullptr);
 
 struct Gpu {
     virtual ~Gpu() = default;
