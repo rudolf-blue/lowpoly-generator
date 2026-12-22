@@ -17,6 +17,7 @@ Linux and Windows.
 ```
 lowpoly.h     types, stage signatures, the Gpu interface
 lowpoly.cpp   cpu pipeline, cli, png writer, stage dumps, bench, tests
+fit.cpp       the slow mesh fit behind --polys
 lpc.cpp       the .lpc format, encoder and decoder
 raster.h      polygon fill shared by the two
 metal.mm      Metal kernels (compiled at startup) and ImageIO decode/encode
@@ -35,6 +36,7 @@ cmake -B build && cmake --build build --config Release   # Visual Studio, or any
 
 ./lowpoly photo.jpg                                  # photo-lowpoly.png
 ./lowpoly photo.jpg --points 2500                    # fewer, bigger polygons
+./lowpoly photo.jpg --polys 2500                     # at most 2500 polygons, slower, more detail
 ./lowpoly photo.heic -o out.png -o out.svg           # raster and vector
 ./lowpoly photo.jpg --scale 3 --aa 3 -o print.png    # 3x size, antialiased
 ./lowpoly photo.jpg --stages out                     # also the stage images
@@ -96,6 +98,8 @@ lowpoly <input> [options]
   --scale F          output size multiplier, 0.01 to 100 (1)
   --aa N             supersample N x N then average down, 1 to 8 (1)
   --points N         interior sample points (10000)
+  --polys N          fit at most N polygons, slower, keeps more detail than --points
+  --effort N         rounds for --polys, 0 to 100 (8)
   --size BYTES       best .lpc output that fits, instead of --points
   --levels N         grid levels for density weighting (150)
   --uniform F        fraction of points spread uniformly (0.08)
@@ -124,6 +128,14 @@ lowpoly <input> [options]
 `--relax 0` is about twice as fast for about 2 dB less detail.
 `--refine 0 --flip off --relax 0 --merge 0` is the plain pipeline.
 
+`--polys N` replaces the points, Voronoi and mesh steps with a slower fit. It
+starts from one rectangle and splits it where a new point removes the most
+error. Then each round moves the points, takes out up to half of the polygons
+that matter least, and splits again where it helps most. Triangles and quads
+are chosen together, and thin corners cost extra. It ignores `--points`,
+`--refine`, `--flip`, `--relax` and `--merge`. `--effort 1` keeps most of the
+gain in about half the time.
+
 ## 4. Results
 
 PSNR against the photo (higher keeps more detail), polygon count, and
@@ -143,6 +155,29 @@ pipeline time on an M5 Pro. The README images use `--points 2500 --uniform
 
 The default at 2500 points keeps more detail than the plain pipeline at 10000
 points, with about a fifth of the polygons.
+
+`--polys` against the default at the same number of polygons, as the mean of
+the 18 Kodak images not used for tuning and of the four examples. Triangles
+counts each quad as two. SSIM and MS-SSIM are on luma.
+
+| images | polygons | triangles | PSNR | SSIM | MS-SSIM |
+|---|---|---|---|---|---|
+| Kodak | 497 | 764 -> 896 | 23.6 -> 24.6 | 0.580 -> 0.610 | 0.752 -> 0.800 |
+| | 995 | 1,523 -> 1,788 | 24.8 -> 25.8 | 0.618 -> 0.653 | 0.811 -> 0.849 |
+| | 3,487 | 5,257 -> 6,098 | 27.2 -> 28.4 | 0.707 -> 0.747 | 0.897 -> 0.919 |
+| | 13,941 | 20,064 -> 22,518 | 30.4 -> 32.4 | 0.823 -> 0.865 | 0.958 -> 0.970 |
+| examples | 497 | 742 -> 862 | 25.4 -> 26.7 | 0.801 -> 0.818 | 0.819 -> 0.861 |
+| | 994 | 1,462 -> 1,708 | 27.5 -> 28.8 | 0.827 -> 0.841 | 0.871 -> 0.900 |
+| | 3,487 | 5,072 -> 6,032 | 31.4 -> 32.5 | 0.873 -> 0.887 | 0.936 -> 0.952 |
+| | 13,949 | 19,960 -> 23,657 | 35.2 -> 36.6 | 0.918 -> 0.929 | 0.973 -> 0.978 |
+
+Part of this comes from using more quads. With the number of triangles held
+equal instead, the Kodak gain is 0.7, 0.6, 0.8 and 1.5 dB. The other way round,
+it reaches the PSNR of the default with about 40% fewer polygons at 1000 and
+3500.
+
+On 6 threads of a busy M5 Pro, best of three, kodim05 takes 1.8 s at 1000
+polygons and 9.9 s at 14000. The 1600x2844 butterfly takes 5.4 s and 16.6 s.
 
 The GPU backends are checked against the CPU bit for bit in `make test`, but
 `--backend auto` stays on the CPU, which is faster end to end.
