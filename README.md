@@ -17,7 +17,8 @@ Linux and Windows.
 ```
 lowpoly.h     types, stage signatures, the Gpu interface
 lowpoly.cpp   cpu pipeline, cli, png writer, stage dumps, bench, tests
-fit.cpp       the slow mesh fit behind --polys
+fit.h         the slow mesh fit behind --polys and the slow .lpc encoder
+fit.cpp       --polys
 lpc.cpp       the .lpc format, encoder and decoder
 raster.h      polygon fill shared by the two
 metal.mm      Metal kernels (compiled at startup) and ImageIO decode/encode
@@ -41,6 +42,8 @@ cmake -B build && cmake --build build --config Release   # Visual Studio, or any
 ./lowpoly photo.jpg --scale 3 --aa 3 -o print.png    # 3x size, antialiased
 ./lowpoly photo.jpg --stages out                     # also the stage images
 ./lowpoly photo.jpg --size 8000 -o out.lpc           # smallest files, see section 5
+./lowpoly photo.jpg --size 8000 --effort 16 -o out.lpc            # slower, looks better
+./lowpoly photo.jpg --size 8000 --effort 16 --fill smooth -o out.lpc   # colour slopes
 ./lowpoly out.lpc -o out.png                         # and back
 ```
 
@@ -99,8 +102,9 @@ lowpoly <input> [options]
   --aa N             supersample N x N then average down, 1 to 8 (1)
   --points N         interior sample points (10000)
   --polys N          fit at most N polygons, slower, keeps more detail than --points
-  --effort N         rounds for --polys, 0 to 100 (8)
+  --effort N         rounds for --polys, above 8 also a slower fit for .lpc, 0 to 100 (8)
   --size BYTES       best .lpc output that fits, instead of --points
+  --fill MODE        flat | smooth, colour slopes inside the triangles of a .lpc (flat)
   --levels N         grid levels for density weighting (150)
   --uniform F        fraction of points spread uniformly (0.08)
   --refine F         fraction of points placed by error refinement (0.95)
@@ -202,74 +206,177 @@ Source on the left, output on the right. All stage images are in
 
 An experiment: how small can the mesh get as a file, and does it beat JPEG?
 
-A `.lpc` file holds the points and one colour per triangle. The mesh is the
-Delaunay triangulation of the points, so the decoder rebuilds it and no
-indices are stored. Points are a quadtree of occupied cells. Colours are
-predicted from the neighbours already drawn, quantised more finely on big
-triangles, and both go through an adaptive range coder. The decoder uses only
-integers.
+A `.lpc` file holds the points and one colour per polygon. The decoder starts
+from the Delaunay triangulation of the points, so most of the mesh does not have
+to be stored. The file then lists the edges to flip and the triangle pairs to
+join into quads. Points are a quadtree of occupied cells, and a point can stop
+at a coarse cell when its exact place does not matter. Colours are predicted
+from the neighbours already drawn and quantised more finely on big polygons.
+Everything goes through an adaptive range coder that starts from typical
+probabilities. The decoder uses only integers.
 
-The encoder has its own mesh fitting and reads only `--points` or `--size`.
-Flips and quads are left out. Sending flips saved about 2%.
+There are two fills. `--fill flat` is one colour per polygon and is the default.
+`--fill smooth` gives every polygon a colour slope, and the decoder blurs the
+result a little if that helped the encoder. It scores better but looks more like
+a soft photo than a low-poly picture, mostly in the small files. Svg and
+`--text` output of a smooth file is flat.
 
-Bytes for the same picture, Kodak image 4 at 3000 points. The Huffman size is
-counted, there is no coder for it:
+There are also two encoders. Up to `--effort 8` it is a fast fit without flips
+or quads. Above 8, with `--size`, it uses the fit behind `--polys` with the real
+price in bits of points, polygons and flips. Both weigh errors less in busy parts
+of the photo, where they are harder to see.
 
-| polygon list | shared vertices | points only | Huffman | range coder |
-|---|---|---|---|---|
-| 89,790 | 52,030 | 25,083 | 8,225 | 7,426 |
+The first version of the format had only flat triangles and no flips or quads.
+Those files still decode to the same pixels. The tables are bytes of the first
+version divided by bytes now at the same score, so 2 means half the size. They
+are medians over six Kodak images and the four examples, at most 1000 pixels on
+the long side. None of them were used for tuning.
 
-About 40% of the file is points and 60% is colours.
+PSNR is on RGB and the other four are on luma. GMSD compares edges and VIF
+estimates how much of the detail is left.
 
-The table is JPEG bytes divided by `.lpc` bytes at the same score, so above 1
-means the `.lpc` is smaller. PSNR is on RGB and the other four are on luma. GMSD
-compares edges and VIF estimates how much of the detail is left. JPEG can shrink
-the photo to 75, 50, 35 or 25% before saving, and is scaled back up for scoring.
-The smallest one that reaches the score counts. Photos are at most 1000 pixels
-on the long side. These are medians over six Kodak images and the four examples.
+Flat, `--effort 8`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF |
+|---|---|---|---|---|---|
+| 0.01 | 1.06 | 1.08 | 1.20 | 1.14 | 1.13 |
+| 0.02 | 1.02 | 1.09 | 1.16 | 1.09 | 1.11 |
+| 0.05 | 1.02 | 1.07 | 1.12 | 1.08 | 1.14 |
+| 0.1 | 1.02 | 1.11 | 1.15 | 1.13 | 1.12 |
+| 0.2 | 1.00 | 1.12 | 1.14 | 1.17 | 1.10 |
+| 0.4 | 1.00 | 1.13 | 1.18 | 1.19 | 1.10 |
+
+Flat, `--effort 40`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF |
+|---|---|---|---|---|---|
+| 0.01 | 1.19 | 1.38 | 1.39 | 1.17 | 1.46 |
+| 0.02 | 1.23 | 1.43 | 1.50 | 1.19 | 1.61 |
+| 0.05 | 1.28 | 1.58 | 1.56 | 1.30 | 1.75 |
+| 0.1 | 1.23 | 1.53 | 1.55 | 1.38 | 1.62 |
+| 0.2 | 1.37 | 1.55 | 1.47 | 1.37 | 1.56 |
+| 0.4 | 1.34 | 1.53 | 1.41 | 1.29 | 1.49 |
+
+Smooth, `--effort 8`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF |
+|---|---|---|---|---|---|
+| 0.01 | 1.06 | 1.41 | 1.30 | 2.65 | 1.56 |
+| 0.02 | 1.03 | 1.43 | 1.35 | 2.31 | 1.51 |
+| 0.05 | 1.16 | 1.76 | 1.47 | 1.94 | 1.70 |
+| 0.1 | 1.23 | 1.66 | 1.43 | 1.81 | 1.69 |
+| 0.2 | 1.20 | 1.59 | 1.50 | 1.68 | 1.64 |
+| 0.4 | 1.17 | 1.53 | 1.45 | 1.53 | 1.52 |
+
+Smooth, `--effort 40`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF |
+|---|---|---|---|---|---|
+| 0.01 | 1.29 | 1.96 | 1.66 | 2.91 | 2.14 |
+| 0.02 | 1.47 | 2.13 | 1.85 | 2.72 | 2.27 |
+| 0.05 | 1.54 | 2.25 | 1.82 | 2.28 | 2.40 |
+| 0.1 | 1.58 | 2.10 | 1.78 | 2.08 | 2.35 |
+| 0.2 | 1.54 | 1.97 | 1.79 | 1.91 | 2.18 |
+| 0.4 | 1.52 | 1.94 | 1.72 | 1.77 | 1.91 |
+
+The goal was 2 everywhere. Flat never gets there. Smooth at `--effort 40` gets
+there in 12 of the 30 cells, on GMSD, VIF and SSIM at some sizes, and never on
+PSNR or MS-SSIM. `--effort 16` gives most of the same gain in a third of the time.
+
+The four examples are clean pictures and gain more than the Kodak ones. On six
+more Kodak images that were not used for tuning either, smooth at `--effort 40`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF |
+|---|---|---|---|---|---|
+| 0.01 | 1.28 | 1.78 | 1.54 | 2.93 | 1.98 |
+| 0.02 | 1.31 | 1.79 | 1.59 | 2.59 | 1.99 |
+| 0.05 | 1.30 | 1.69 | 1.54 | 2.19 | 1.87 |
+| 0.1 | 1.33 | 1.69 | 1.50 | 1.89 | 1.79 |
+| 0.2 | 1.32 | 1.67 | 1.49 | 1.73 | 1.69 |
+| 0.4 | 1.27 | 1.58 | 1.49 | 1.58 | 1.50 |
+
+Not every photo gains on every score. At `--effort 40` the worst flat one is
+kodim08 at 0.01, which needs 25% more bytes than before for the same GMSD. For
+smooth at `--effort 8` it is kodim20 at 0.05, with 28% more for the same PSNR.
+
+The next tables are JPEG bytes divided by `.lpc` bytes at the same score, so
+above 1 means the `.lpc` is smaller. JPEG can shrink the photo to 75, 50, 35 or
+25% before saving, and is scaled back up for scoring. The smallest one that
+reaches the score counts.
+
+Flat, `--effort 8`:
 
 | bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF | smaller on all five |
 |---|---|---|---|---|---|---|
-| 0.01 | 2.81 | 2.75 | 2.23 | 1.77 | 2.06 | 10 of 10 |
-| 0.02 | 2.16 | 2.03 | 1.52 | 0.97 | 1.39 | 4 of 10 |
-| 0.05 | 1.82 | 1.43 | 1.12 | 0.63 | 0.94 | 1 of 10 |
-| 0.1 | 1.75 | 1.11 | 0.91 | 0.65 | 0.77 | 1 of 10 |
-| 0.2 | 1.59 | 0.95 | 0.76 | 0.57 | 0.70 | 0 of 10 |
-| 0.4 | 1.37 | 0.78 | 0.64 | 0.54 | 0.66 | 0 of 10 |
+| 0.01 | 2.92 | 2.86 | 2.35 | 1.80 | 2.14 | 10 of 10 |
+| 0.02 | 2.25 | 2.08 | 1.63 | 0.98 | 1.47 | 4 of 10 |
+| 0.05 | 1.86 | 1.46 | 1.20 | 0.65 | 1.02 | 1 of 10 |
+| 0.1 | 1.78 | 1.18 | 1.02 | 0.70 | 0.85 | 1 of 10 |
+| 0.2 | 1.57 | 1.01 | 0.85 | 0.63 | 0.75 | 0 of 10 |
+| 0.4 | 1.37 | 0.87 | 0.72 | 0.62 | 0.74 | 0 of 10 |
 
-Per photo, using whichever score JPEG does best on:
+Flat, `--effort 40`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF | smaller on all five |
+|---|---|---|---|---|---|---|
+| 0.01 | 3.24 | 3.31 | 2.55 | 1.83 | 2.38 | 10 of 10 |
+| 0.02 | 2.65 | 2.57 | 1.85 | 1.05 | 1.87 | 5 of 10 |
+| 0.05 | 2.39 | 1.90 | 1.48 | 0.79 | 1.52 | 3 of 10 |
+| 0.1 | 2.22 | 1.54 | 1.20 | 0.84 | 1.25 | 2 of 10 |
+| 0.2 | 1.93 | 1.24 | 0.95 | 0.78 | 1.10 | 1 of 10 |
+| 0.4 | 1.59 | 1.05 | 0.83 | 0.65 | 1.02 | 0 of 10 |
+
+Smooth, `--effort 40`:
+
+| bits per pixel | PSNR | SSIM | MS-SSIM | GMSD | VIF | smaller on all five |
+|---|---|---|---|---|---|---|
+| 0.01 | 3.44 | 3.71 | 2.70 | 2.22 | 3.04 | 10 of 10 |
+| 0.02 | 2.94 | 2.90 | 1.97 | 1.51 | 2.41 | 10 of 10 |
+| 0.05 | 2.74 | 2.34 | 1.59 | 1.27 | 1.97 | 7 of 10 |
+| 0.1 | 2.66 | 1.98 | 1.38 | 1.19 | 1.68 | 7 of 10 |
+| 0.2 | 2.25 | 1.52 | 1.13 | 1.04 | 1.45 | 4 of 10 |
+| 0.4 | 1.83 | 1.29 | 0.99 | 0.84 | 1.24 | 1 of 10 |
+
+Per photo for smooth at `--effort 40`, using whichever score JPEG does best on:
 
 | image | 0.01 | 0.02 | 0.05 | 0.1 | 0.2 | 0.4 |
 |---|---|---|---|---|---|---|
-| kodim04 | 1.79 | 1.10 | 0.79 | 0.71 | 0.64 | 0.58 |
-| kodim05 | 1.97 | 0.99 | 0.45 | 0.33 | 0.46 | 0.54 |
-| kodim08 | 2.30 | 1.15 | 0.46 | 0.34 | 0.48 | 0.53 |
-| kodim15 | 2.54 | 1.85 | 1.22 | 1.00 | 0.77 | 0.65 |
-| kodim19 | 1.76 | 0.94 | 0.65 | 0.59 | 0.48 | 0.50 |
-| kodim24 | 1.73 | 0.92 | 0.47 | 0.36 | 0.43 | 0.46 |
-| canny-flower | 1.97 | 1.32 | 0.89 | 0.68 | 0.59 | 0.55 |
-| flower | 1.48 | 0.91 | 0.52 | 0.41 | 0.37 | 0.33 |
-| monarch | 1.30 | 0.82 | 0.85 | 0.73 | 0.60 | 0.52 |
-| moto-butterfly | 1.53 | 0.88 | 0.61 | 0.63 | 0.50 | 0.39 |
+| kodim04 | 2.60 | 1.65 | 1.30 | 1.09 | 0.89 | 0.81 |
+| kodim05 | 2.23 | 1.24 | 0.90 | 0.95 | 0.95 | 0.84 |
+| kodim08 | 2.33 | 1.15 | 0.88 | 1.11 | 0.99 | 0.85 |
+| kodim15 | 3.95 | 3.27 | 2.17 | 1.56 | 1.19 | 0.92 |
+| kodim19 | 1.84 | 1.34 | 1.23 | 0.98 | 0.96 | 0.86 |
+| kodim24 | 2.04 | 1.21 | 0.81 | 0.92 | 0.84 | 0.75 |
+| canny-flower | 3.16 | 2.64 | 2.29 | 1.81 | 1.45 | 1.07 |
+| flower | 2.22 | 1.71 | 1.21 | 1.27 | 1.09 | 0.82 |
+| monarch | 1.77 | 1.82 | 1.58 | 1.31 | 1.03 | 0.76 |
+| moto-butterfly | 1.96 | 1.36 | 1.43 | 1.25 | 1.00 | 0.77 |
 
-So it only beats JPEG for really tiny files, around 1 KB for a 1000x750 photo.
-At 2 KB it depends on the photo and the score. PSNR likes it the most and GMSD
-the least. An older version of this table only had PSNR and SSIM against full
-size JPEGs, which made JPEG look a lot worse than it is.
+So flat still only beats JPEG on every score for really tiny files. Smooth with
+the slow encoder does it for every photo up to 0.02 bits per pixel, which is about
+2 KB for a 1000x750 photo, and for most of them at 0.1.
 
-WebP was only tested at full size. It passes `.lpc` at about 0.1 to 0.4 bits
-per pixel by PSNR.
+Encode and decode time for a 1000x750 photo on one thread of a busy M5 Pro:
 
-Running JPEG on the polygon bytes themselves does not work. On kodim08 at
-3000 points, quality 75 cuts the 18 KB of colours to 9.3 KB, where the range
-coder needs 3.2 KB. On the whole list it moves the corners by about 1000
-pixels.
+| bits per pixel | first version | flat, 8 | smooth, 8 | flat, 16 | smooth, 16 | flat, 40 | smooth, 40 |
+|---|---|---|---|---|---|---|---|
+| 0.01 | 0.11 s, 5 ms | 0.21 s, 5 ms | 0.32 s, 9 ms | 2.1 s, 5 ms | 2.1 s, 9 ms | 6.2 s, 5 ms | 6.4 s, 9 ms |
+| 0.05 | 0.34 s, 6 ms | 0.63 s, 7 ms | 0.69 s, 11 ms | 6.6 s, 7 ms | 5.5 s, 12 ms | 21 s, 7 ms | 17 s, 12 ms |
+| 0.1 | 0.63 s, 8 ms | 1.0 s, 8 ms | 1.0 s, 14 ms | 14 s, 9 ms | 9.6 s, 15 ms | | |
+| 0.4 | 1.1 s, 18 ms | 1.3 s, 20 ms | 2.0 s, 30 ms | 35 s, 22 ms | 27 s, 34 ms | | |
 
-The codec's constants were tuned on six other Kodak images. The example photos
-were JPEGs to begin with.
+Running JPEG on the polygon bytes themselves does not work. With the first
+version on kodim08 at 3000 points, quality 75 cuts the 18 KB of colours to
+9.3 KB, where the range coder needs 3.2 KB. On the whole list it moves the
+corners by about 1000 pixels.
 
-`scripts/jpeg.py` makes the two tables above for any images. It needs numpy, scipy
-and pillow.
+The constants and the starting probabilities come from 12 other Kodak images.
+The example photos were JPEGs to begin with. The encoder uses floating point, so
+two machines can write slightly different files.
+
+`scripts/gain.py` makes the tables above for any images. It builds the first version
+from git to compare with, and it also prints every photo. `scripts/jpeg.py` is only
+the JPEG part. Both need numpy, scipy and pillow.
 
 `scripts/lpc.py` compares against full size JPEG and WebP for any images, so its
 JPEG numbers are worse than the ones above. It needs numpy, scipy, pillow, cjpeg
