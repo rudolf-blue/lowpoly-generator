@@ -43,10 +43,10 @@ else
 COMPILE  = $(CXX) $(CXXFLAGS)
 endif
 
-lowpoly$(EXE): $(SRC) lowpoly.h raster.h
+lowpoly$(EXE): $(SRC) lowpoly.h raster.h fit.h
 	$(COMPILE) -o $@ $(SRC) $(LIBS)
 
-lowpoly-test$(EXE): $(SRC) lowpoly.h raster.h
+lowpoly-test$(EXE): $(SRC) lowpoly.h raster.h fit.h
 	$(COMPILE) -DLOWPOLY_TESTS -o $@ $(SRC) $(LIBS)
 
 ifneq ($(EXE),)
