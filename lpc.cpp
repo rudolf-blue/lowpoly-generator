@@ -593,13 +593,13 @@ struct Fit {
     }
     void tune(size_t n) {
         grow(n);
-        int rounds = n > 100000 ? 0 : std::clamp(40000 / (int)std::max<size_t>(n, 1), 1, 8);
+        int rounds = (int)std::clamp<size_t>(40000 / std::max<size_t>(n, 1), 1, 8);
         for (int k = 0; k < rounds; k++) {
             relax(n > 20000 ? 0 : 12 - k);
             prune(n - (size_t)(n * 0.2 * (rounds - k) / rounds));
             grow(n);
         }
-        if (rounds) relax(0);
+        relax(0);
     }
     vector<Pt> cells() const {
         vector<Pt> c;
