@@ -10,7 +10,7 @@ UNAME    := $(shell uname)
 EXE      :=
 endif
 
-SRC  := lowpoly.cpp lpc.cpp
+SRC  := lowpoly.cpp fit.cpp lpc.cpp
 LIBS := -lpthread
 ifeq ($(UNAME),Windows)
 LIBS := -lshell32

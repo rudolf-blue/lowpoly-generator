@@ -1894,6 +1894,8 @@ static bool parse_args(int argc, char** argv, Params& p, std::string& err) {
         if (a == "-h" || a == "--help") { fputs(USAGE, stdout); exit(0); }
         else if (a == "-o") { if ((ok = (v = need(i, "-o")) != nullptr)) p.outs.push_back(v); }
         else if (a == "--points") ok = integer(i, "--points", 0, 5000000, p.points);
+        else if (a == "--polys") ok = integer(i, "--polys", 1, 5000000, p.polys);
+        else if (a == "--effort") ok = integer(i, "--effort", 0, 100, p.effort);
         else if (a == "--size") ok = integer(i, "--size", 1, 1 << 30, p.size);
         else if (a == "--levels") ok = integer(i, "--levels", 1, 10000, p.levels);
         else if (a == "--uniform") ok = num(i, "--uniform", 0, 1, p.uniform);
@@ -2284,12 +2286,17 @@ int main(int argc, char** argv) {
     });
     size_t edge_px = std::count(mask.begin(), mask.end(), 255);
 
-    auto seeds = t.run("sample", [&] {
+    bool fit = p.polys > 0;
+    if (fit) p.refine = p.flip = p.relax = p.merge = 0;
+    vector<Polygon> polys;
+    vector<Pt> seeds;
+    if (fit) t.run("fit", [&] { polys = fit_mesh(img, p.polys, p.effort, seeds); });
+    else seeds = t.run("sample", [&] {
         Params ps = p;
         ps.points = p.points - (int)(p.points * p.refine);
         return sample_points(mask, img.w, img.h, ps);
     });
-    t.run("sides", [&] { add_side_seeds(seeds, img.w, img.h); });
+    if (!fit) t.run("sides", [&] { add_side_seeds(seeds, img.w, img.h); });
     // cpu voronoi, faster than the gpu round trip
     bool merge = p.merge > 0 && p.color == ColorMode::Mean;
     std::unique_ptr<RowSums> sums;
@@ -2301,7 +2308,7 @@ int main(int argc, char** argv) {
 
     vector<uint32_t> owner;
     SeedGrid grid;
-    t.run("voronoi", [&] {
+    if (!fit || !p.stages.empty()) t.run("voronoi", [&] {
         if (p.voronoi == VoronoiMode::Brute) voronoi_brute(img.w, img.h, seeds, owner);
         else if (p.voronoi == VoronoiMode::Jfa) voronoi_jfa(img.w, img.h, seeds, owner);
         else {
@@ -2311,7 +2318,7 @@ int main(int argc, char** argv) {
         }
     });
 
-    auto polys = t.run("extract", [&] {
+    if (!fit) polys = t.run("extract", [&] {
         return p.extract_sort ? extract_sort_unique(owner, img.w, img.h, seeds) : extract_polygons(owner, img.w, img.h, seeds);
     });
     if (polys.empty()) return fail("%s", "error: no polygons; try more --points\n");
@@ -2327,7 +2334,7 @@ int main(int argc, char** argv) {
         if (p.flip) t.run("flip", [&] { flip_edges(*sums, seeds, polys); });
     }
     // owner lookup needs the unmodified delaunay mesh
-    bool owner_ok = p.voronoi == VoronoiMode::Grid && p.color == ColorMode::Mean && !p.flip && p.relax == 0;
+    bool owner_ok = !fit && p.voronoi == VoronoiMode::Grid && p.color == ColorMode::Mean && !p.flip && p.relax == 0;
     if (owner_ok && (use_gpu || p.raster_owner)) {
         if (merge) t.run("merge", [&] { merge_flat_pairs(*sums, polys, p.merge); });
         t.run("raster", [&] {
@@ -2340,7 +2347,7 @@ int main(int argc, char** argv) {
         if (merge) t.run("merge", [&] { merge_flat_pairs(*sums, polys, p.merge); });   // colours them too
         // fit the merged quads
         if (merge && p.relax > 0) t.run("move", [&] { move_vertices(*sums, seeds, polys, 2); color_polygons(img, polys, ColorMode::Mean); });
-        else t.run("colour", [&] { color_polygons(img, polys, p.color); });
+        else if (!fit) t.run("colour", [&] { color_polygons(img, polys, p.color); });
         t.run("raster", [&] { out = Image(img.w, img.h, bg); rasterize(out, polys); });
     }
     if (p.hull) draw_polyline(out, seed_hull, QUAD, true);

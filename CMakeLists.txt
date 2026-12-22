@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 option(LOWPOLY_CUDA "build the CUDA backend (Linux/Windows)" OFF)
 
-set(SRC lowpoly.cpp lpc.cpp)
+set(SRC lowpoly.cpp fit.cpp lpc.cpp)
 set(LIBS)
 set(DEFS)
 set(GPU_ON OFF)
