@@ -6,3 +6,4 @@ out/
 .superpowers/
 *-lowpoly.png
 !docs/img/*-lowpoly.png
+*.lpc

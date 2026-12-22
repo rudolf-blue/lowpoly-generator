@@ -225,6 +225,12 @@ static FILE* open_file(const std::string& p, const char* mode) {
 #endif
 }
 
+static vector<uint8_t> slurp(const std::string& p) {
+    vector<uint8_t> v;
+    if (FILE* f = open_file(p, "rb")) { uint8_t b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f))) v.insert(v.end(), b, b + n); fclose(f); }
+    return v;
+}
+
 bool stb_decode(const std::string& path, Image& img, std::string& err) {
     int w, h, n;
     uint8_t* d = stbi_load(path.c_str(), &w, &h, &n, 3);
@@ -1808,11 +1814,12 @@ static Rgb image_mean(const Image& img) {
 
 static const char* USAGE =
 "lowpoly <input> [options]\n"
-"  -o FILE            output, repeatable. png jpg bmp tga ppm svg, heic tiff on macos\n"
+"  -o FILE            output, repeatable. png jpg bmp tga ppm svg lpc, heic tiff on macos\n"
 "                     (default <input>-lowpoly.png)\n"
 "  --scale F          output size multiplier, 0.01 to 100 (1)\n"
 "  --aa N             supersample N x N then average down, 1 to 8 (1)\n"
 "  --points N         interior sample points (10000)\n"
+"  --size BYTES       best .lpc output that fits, instead of --points\n"
 "  --levels N         grid levels for density weighting (150)\n"
 "  --uniform F        fraction of points spread uniformly (0.08)\n"
 "  --refine F         fraction of points placed by error refinement (0.95)\n"
@@ -1838,7 +1845,7 @@ static const char* USAGE =
 
 static bool can_write(const std::string& path) {
     std::string e = ext_of(path);
-    return e == "png" || e == "ppm" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "tga" || e == "svg" ||
+    return e == "png" || e == "ppm" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "tga" || e == "svg" || e == "lpc" ||
            platform_can_encode(e);
 }
 
@@ -1887,6 +1894,7 @@ static bool parse_args(int argc, char** argv, Params& p, std::string& err) {
         if (a == "-h" || a == "--help") { fputs(USAGE, stdout); exit(0); }
         else if (a == "-o") { if ((ok = (v = need(i, "-o")) != nullptr)) p.outs.push_back(v); }
         else if (a == "--points") ok = integer(i, "--points", 0, 5000000, p.points);
+        else if (a == "--size") ok = integer(i, "--size", 1, 1 << 30, p.size);
         else if (a == "--levels") ok = integer(i, "--levels", 1, 10000, p.levels);
         else if (a == "--uniform") ok = num(i, "--uniform", 0, 1, p.uniform);
         else if (a == "--refine") ok = num(i, "--refine", 0, 1, p.refine);
@@ -1925,6 +1933,7 @@ static bool parse_args(int argc, char** argv, Params& p, std::string& err) {
         if (!ok) return false;
     }
     if (p.in.empty()) { err = "no input file"; return false; }
+    if (p.size && std::none_of(p.outs.begin(), p.outs.end(), [](auto& o) { return ext_of(o) == "lpc"; })) { err = "--size needs an .lpc output"; return false; }
     if (p.canny_low > p.canny_high) { err = "--canny-low is above --canny-high"; return false; }
     if (p.outs.empty()) {
         std::string stem = std::filesystem::u8path(p.in).stem().u8string();
@@ -2146,6 +2155,48 @@ static void run_bench(const Params& p, const Image& img, const vector<Pt>& seeds
 // ---- main ------------------------------------------------------------------------------
 
 #ifndef LOWPOLY_TESTS
+static bool save_lpc(const Params& p, const Image& img, const std::string& path, std::string& err) {
+    auto t = Clock::now();
+    LpcInfo li;
+    Image out;
+    auto b = p.size ? encode_lpc_size(img, p, (size_t)p.size, &out, &li) : encode_lpc(img, p, &out, &li);
+    double ms = ms_since(t);
+    if (b.empty()) { err = p.size ? "no .lpc file fits in " + std::to_string(p.size) + " bytes" : "image too large for .lpc"; return false; }
+    FILE* f = open_file(path, "wb");
+    bool ok = f && fwrite(b.data(), 1, b.size(), f) == b.size();
+    if (f) ok = fclose(f) == 0 && ok;
+    if (!ok) { err = "cannot write " + path; return false; }
+    if (p.quiet) return true;
+    int q;
+    double db = psnr(img, out);
+    size_t jpg = jpeg_size(img, db, &q);
+    printf("  %-12s %8.2f ms\n  %d points, %d polygons, %zu bytes (%zu points, %zu colours), %.2f dB -> %s\n", "lpc", ms, li.points,
+           li.polys, b.size(), li.point_bytes, li.colour_bytes, db, path.c_str());
+    if (jpg) printf("  jpeg at the same psnr: %zu bytes at quality %d\n", jpg, q);
+    return true;
+}
+
+static int convert_lpc(const Params& p) {
+    auto fail = [](const std::string& e) { fprintf(stderr, "error: %s\n", e.c_str()); return 1; };
+    auto d = slurp(p.in);
+    int w, h;
+    vector<Polygon> polys;
+    if (!decode_lpc_mesh(d.data(), d.size(), w, h, polys)) return fail("cannot decode " + p.in);
+    int W = std::max(1, (int)std::lround(w * p.scale)), H = std::max(1, (int)std::lround(h * p.scale)), aa = W < w || H < h ? 1 : p.aa;
+    if ((int64_t)W * aa > MAX_DIM || (int64_t)H * aa > MAX_DIM || (int64_t)W * aa * H * aa > (1 << 27)) return fail("output is too large, lower --scale or --aa");
+    Image out;
+    std::string err;
+    for (auto& o : p.outs) {
+        if (ext_of(o) == "lpc") return fail("the input is already .lpc");
+        if (ext_of(o) == "svg") { if (!write_svg(o, polys, w, h, W, H)) return fail("cannot write " + o); continue; }
+        if (!out.w) out = render_scaled(polys, w, h, W, H, aa, {0, 0, 0});
+        if (!save_image(o, out, err)) return fail(err);
+    }
+    if (!p.text.empty() && !write_text(p.text, Image(w, h), polys)) return fail("cannot write " + p.text);
+    if (!p.quiet) printf("%s  %dx%d  %zu bytes  %zu polygons -> %s\n", p.in.c_str(), w, h, d.size(), polys.size(), p.outs[0].c_str());
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(__linux__) && defined(__GLIBC__)
     // glibc keeps freed blocks and uses huge pages
@@ -2181,6 +2232,7 @@ int main(int argc, char** argv) {
     stbi_write_png_compression_level = 2;
     stbi_write_force_png_filter = 0; // filter none
     pool_init(p.threads);
+    if (ext_of(p.in) == "lpc") return convert_lpc(p);
 
     // gpu init overlaps decode
     Gpu* gpu = nullptr;
@@ -2207,6 +2259,10 @@ int main(int argc, char** argv) {
         return fail("error: output %dx%d (x%d supersampled) is too large (max %d px per side, %d Mpx); lower --scale or --aa\n",
                     OW, OH, aa, MAX_DIM, (1 << 27) >> 20);
     if (!p.quiet) printf("%s  %dx%d  %d threads\n", p.in.c_str(), img.w, img.h, pool_size());
+
+    for (auto& o : p.outs) if (ext_of(o) == "lpc" && !save_lpc(p, img, o, err)) return fail("error: %s\n", err.c_str());
+    p.outs.erase(std::remove_if(p.outs.begin(), p.outs.end(), [](auto& o) { return ext_of(o) == "lpc"; }), p.outs.end());
+    if (p.outs.empty() && p.text.empty() && p.stages.empty() && !p.bench) { delete gpu; return 0; }
 
     bool want = p.backend == Backend::Gpu || (p.backend == Backend::Auto && (img.size() >= GPU_MIN_PIXELS || p.bench));
     if (!want) { delete gpu; gpu = nullptr; }
@@ -2339,7 +2395,7 @@ int main(int argc, char** argv) {
         for (auto& q : polys) tris += q.n == 3;
         printf("  decode %.2f ms, encode %.2f ms, stages %.2f ms\n", decode_ms, encode_ms, stage_ms);
         printf("  %zu edge px -> %zu seeds -> %zu polygons (%zu tri, %zu quad) -> %s\n",
-               edge_px, seeds.size(), polys.size(), tris, polys.size() - tris, p.outs[0].c_str());
+               edge_px, seeds.size(), polys.size(), tris, polys.size() - tris, p.outs.empty() ? "" : p.outs[0].c_str());
     }
     if (p.bench) run_bench(p, img, seeds, polys, gpu);
     delete gpu;
@@ -2861,12 +2917,6 @@ static void test_raster() {
     for (auto p : o.px) painted += p != (Rgb{9, 9, 9});
     CHECK(same > (int)(pa.size() * 0.9));
     CHECK(painted == w * h);
-}
-
-static vector<uint8_t> slurp(const std::string& p) {
-    vector<uint8_t> v;
-    if (FILE* f = open_file(p, "rb")) { uint8_t b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, f))) v.insert(v.end(), b, b + n); fclose(f); }
-    return v;
 }
 
 static void test_png() {
