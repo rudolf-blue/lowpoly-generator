@@ -1395,8 +1395,7 @@ void rasterize(Image& dst, const vector<Polygon>& polys) {
 
 // ---- scaled / svg output ---------------------------------------------------------------
 
-// pixel centre in [0,n-1] -> [0,N-1], corners snap
-static int map_px(int x, int n, int N) {
+int map_px(int x, int n, int N) {
     if (x <= 0) return 0;
     if (x >= n - 1) return N - 1;
     return std::clamp((int)std::lround((x + 0.5) * N / n - 0.5), 0, N - 1);
@@ -1820,8 +1819,9 @@ static const char* USAGE =
 "  --aa N             supersample N x N then average down, 1 to 8 (1)\n"
 "  --points N         interior sample points (10000)\n"
 "  --polys N          fit at most N polygons, slower, keeps more detail than --points\n"
-"  --effort N         rounds for --polys, 0 to 100 (8)\n"
+"  --effort N         rounds for --polys and .lpc, 0 to 100 (8)\n"
 "  --size BYTES       best .lpc output that fits, instead of --points\n"
+"  --fill MODE        flat | smooth, colour slopes inside the triangles of a .lpc (flat)\n"
 "  --levels N         grid levels for density weighting (150)\n"
 "  --uniform F        fraction of points spread uniformly (0.08)\n"
 "  --refine F         fraction of points placed by error refinement (0.95)\n"
@@ -1899,6 +1899,7 @@ static bool parse_args(int argc, char** argv, Params& p, std::string& err) {
         else if (a == "--polys") ok = integer(i, "--polys", 1, 5000000, p.polys);
         else if (a == "--effort") ok = integer(i, "--effort", 0, 100, p.effort);
         else if (a == "--size") ok = integer(i, "--size", 1, 1 << 30, p.size);
+        else if (a == "--fill") { if ((ok = choice(i, "--fill", {"flat", "smooth"}, k))) p.smooth = k == 1; }
         else if (a == "--levels") ok = integer(i, "--levels", 1, 10000, p.levels);
         else if (a == "--uniform") ok = num(i, "--uniform", 0, 1, p.uniform);
         else if (a == "--refine") ok = num(i, "--refine", 0, 1, p.refine);
@@ -2185,7 +2186,8 @@ static int convert_lpc(const Params& p) {
     auto d = slurp(p.in);
     int w, h;
     vector<Polygon> polys;
-    if (!decode_lpc_mesh(d.data(), d.size(), w, h, polys)) return fail("cannot decode " + p.in);
+    bool smooth;
+    if (!decode_lpc_mesh(d.data(), d.size(), w, h, polys, &smooth)) return fail("cannot decode " + p.in);
     int W = std::max(1, (int)std::lround(w * p.scale)), H = std::max(1, (int)std::lround(h * p.scale)), aa = W < w || H < h ? 1 : p.aa;
     if ((int64_t)W * aa > MAX_DIM || (int64_t)H * aa > MAX_DIM || (int64_t)W * aa * H * aa > (1 << 27)) return fail("output is too large, lower --scale or --aa");
     Image out;
@@ -2193,6 +2195,11 @@ static int convert_lpc(const Params& p) {
     for (auto& o : p.outs) {
         if (ext_of(o) == "lpc") return fail("the input is already .lpc");
         if (ext_of(o) == "svg") { if (!write_svg(o, polys, w, h, W, H)) return fail("cannot write " + o); continue; }
+        if (!out.w && smooth) {
+            bool down = W < w || H < h;
+            decode_lpc(d.data(), d.size(), out, down ? w : W * aa, down ? h : H * aa);
+            if (down || aa > 1) out = box_down(out, W, H);
+        }
         if (!out.w) out = render_scaled(polys, w, h, W, H, aa, {0, 0, 0});
         if (!save_image(o, out, err)) return fail(err);
     }

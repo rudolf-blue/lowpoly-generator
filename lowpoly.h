@@ -44,7 +44,7 @@ struct Params {
     double uniform = 0.08, refine = 0.95, scale = 1, merge = 1;
     uint64_t seed = 24301;
     float canny_low = 5.f, canny_high = 25.f;
-    bool auto_canny = false, hull = false, bench = false, quiet = false;
+    bool auto_canny = false, hull = false, bench = false, quiet = false, smooth = false;
     bool canny_float = false, extract_sort = false, raster_owner = false, flip = true;
     ColorMode color = ColorMode::Mean;
     VoronoiMode voronoi = VoronoiMode::Grid;
@@ -105,6 +105,7 @@ Polygon make_tri(const std::vector<Pt>& seeds, uint32_t a, uint32_t b, uint32_t 
 void merge_flat_pairs(const Image& src, std::vector<Polygon>& polys, double rel);
 void color_polygons(const Image& src, std::vector<Polygon>& polys, ColorMode mode);
 void rasterize(Image& dst, const std::vector<Polygon>& polys);
+int map_px(int x, int n, int N);   // pixel centre in [0,n-1] -> [0,N-1], corners snap
 // w x h mesh drawn at W x H, aa x aa supersampled
 Image render_scaled(const std::vector<Polygon>& polys, int w, int h, int W, int H, int aa, Rgb bg);
 std::string svg_string(const std::vector<Polygon>& polys, int w, int h, int W, int H);
@@ -123,8 +124,10 @@ struct LpcInfo { int points, polys, grid, quant; size_t point_bytes, colour_byte
 std::vector<uint8_t> encode_lpc(const Image& img, const Params& p, Image* recon = nullptr, LpcInfo* info = nullptr);
 // empty if nothing fits in max_bytes
 std::vector<uint8_t> encode_lpc_size(const Image& img, const Params& p, size_t max_bytes, Image* recon = nullptr, LpcInfo* info = nullptr);
-bool decode_lpc(const uint8_t* d, size_t n, Image& out);
-bool decode_lpc_mesh(const uint8_t* d, size_t n, int& w, int& h, std::vector<Polygon>& polys);
+// W x H enlarges the mesh
+bool decode_lpc(const uint8_t* d, size_t n, Image& out, int W = 0, int H = 0);
+// one mean colour per triangle even if the file is smooth
+bool decode_lpc_mesh(const uint8_t* d, size_t n, int& w, int& h, std::vector<Polygon>& polys, bool* smooth = nullptr);
 double psnr(const Image& a, const Image& b);
 // smallest stb jpeg that reaches min_psnr or 0
 size_t jpeg_size(const Image& img, double min_psnr, int* quality = nullptr);
